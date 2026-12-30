@@ -1151,6 +1151,11 @@ setup_forgex_bind_mounted_app() {
         run env HOME="$root/home" HELIX_PROC_ROOT="$root/proc" sh "$host/install.sh" --no-restart --relink
         [ "$status" -eq 0 ] || fail "relink run $run_no: want 0 (current), got $status: $output"
     done
+
+    rm "$link"
+    run env HOME="$root/home" HELIX_PROC_ROOT="$root/proc" sh "$host/install.sh" --relink-later
+    [ "$status" -ne 0 ] || fail "an unknown option passed: $output"
+    [ ! -L "$link" ] || fail "an unknown option installed the plugin"
 }
 
 @test "an include cycle through .. is walked once" {
@@ -1336,6 +1341,33 @@ run_perm_install() {
         run env HELIX_PROC_ROOT="$p" sh -c '. "$1"; running_moonraker_process | sed -n 2p' sh "$conf_sh"
         [ "$output" = "$want" ] || fail "${argv%|*}: want '$want', got '$output'"
     done
+}
+
+# On a 4-core board short of memory, a process started per /proc entry outlasts
+# the app's timeout.
+@test "relink starts no more programs on a host with more processes" {
+    local root="$BATS_TEST_TMPDIR/k1" log="$BATS_TEST_TMPDIR/started" tool pid few
+    setup_creality_k1_layout "$root"
+    printf '[helix_print]\n' >> "$root/usr/data/printer_data/config/moonraker.conf"
+    ln -s "$(dirname "$SCRIPT")/helix_print.py" \
+        "$root/usr/data/moonraker/moonraker/moonraker/components/helix_print.py"
+    for tool in tr awk sed grep dirname basename readlink cat cut head tail; do
+        mock_command_script "$tool" "echo $tool >> '$log'; exec $(command -v "$tool") \"\$@\""
+    done
+    relink() {
+        : > "$log"
+        run env HOME="$root/home" HELIX_PROC_ROOT="$root/proc" sh "$SCRIPT" --no-restart --relink-owner
+        [ "$status" -eq 0 ] || fail "want 0 (current), got $status: $output"
+    }
+    relink
+    few=$(wc -l < "$log")
+    [ "$few" -gt 0 ] || fail "nothing was counted"
+    for pid in $(seq 2000 2020); do
+        mkdir "$root/proc/$pid"
+        printf '%s\0' /usr/bin/python3 "/opt/daemon$pid.py" -c x > "$root/proc/$pid/cmdline"
+    done
+    relink
+    [ "$(wc -l < "$log")" -eq "$few" ] || fail "$few programs, then $(wc -l < "$log")"
 }
 
 # moonraker_restart MODE against mock_moonraker_http's Moonraker at

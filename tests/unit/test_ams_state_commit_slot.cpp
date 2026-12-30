@@ -3,6 +3,7 @@
 #include "ui_ams_detail.h"
 
 #include "../lvgl_test_fixture.h"
+#include "../test_helpers/afc_lane_feed.h"
 #include "../test_helpers/backend_user_edit.h"
 #include "../ui_test_utils.h"
 #include "ams_backend_ad5x_ifs.h"
@@ -14,7 +15,6 @@
 #include "ams_types.h"
 #include "app_globals.h"
 #include "core/update_queue.h"
-#include "display_numbering.h"
 #include "filament_op_dispatch.h"
 #include "lane_resolver.h"
 #include "lane_source_store.h"
@@ -37,7 +37,6 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
 #include "../catch_amalgamated.hpp"
@@ -59,6 +58,16 @@ class ManagesActiveSpoolMock : public AmsBackendMock {
         BackendTraits t = AmsBackendMock::traits();
         t.sets_active_spool_on_link = true;
         return t;
+    }
+};
+
+/// A mock that refuses lane edits once told to, as a backend that owns its records does.
+struct RefusingMock : AmsBackendMock {
+    using AmsBackendMock::AmsBackendMock;
+    bool refuses = false;
+    AmsError apply_user_edit(int slot_index, const SlotInfo& info) override {
+        return refuses ? AmsErrorHelper::not_supported("Editing this lane")
+                       : AmsBackendMock::apply_user_edit(slot_index, info);
     }
 };
 
@@ -140,7 +149,7 @@ struct CommitFixture : LVGLTestFixture {
     /// spoolman_id, and return the mock API (mirrors the wiring shape of
     /// test_consumption_sink.cpp / test_spoolman_identity_cache.cpp).
     MoonrakerAPIMock* setup(int spoolman_id) {
-        return install(std::make_unique<AmsBackendMock>(4), spoolman_id);
+        return install(std::make_unique<RefusingMock>(4), spoolman_id);
     }
 
     /// Same, but with a backend whose manages_active_spool() reports true.
@@ -167,7 +176,7 @@ struct CommitFixture : LVGLTestFixture {
 struct AfcCommitFixture : CommitFixture {
     // Emplaced once SettingsManager's subjects exist, and torn down before
     // CommitFixture's destructor clears AmsState.
-    std::optional<helix::test::RegisteredBackend<AmsBackendAfc>> registration;
+    std::optional<helix::test::RegisteredBackend<helix::test::SentAfc>> registration;
     AmsBackendAfc* afc = nullptr;
 
     explicit AfcCommitFixture(const helix::ams::FilamentSlotOverride& stored) {
@@ -415,6 +424,11 @@ TEST_CASE("linking the loaded lane leaves the active spool to SpoolLink firmware
     f.client.spoolman_mock().set_active_spool_id(147);
     SlotInfo unlinked = linked;
     unlinked.spoolman_id = 0;
+    static_cast<RefusingMock*>(f.backend)->refuses = true;
+    REQUIRE_FALSE(AmsState::instance().commit_slot_edit(0, linked, unlinked).success());
+    helix::ui::UpdateQueue::instance().drain();
+    CHECK(f.client.spoolman_mock().get_mock_active_spool_id() == 147);
+    static_cast<RefusingMock*>(f.backend)->refuses = false;
     REQUIRE(AmsState::instance().commit_slot_edit(0, linked, unlinked).success());
     helix::ui::UpdateQueue::instance().drain();
     CHECK(f.client.spoolman_mock().get_mock_active_spool_id() == 0);

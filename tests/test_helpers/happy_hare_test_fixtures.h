@@ -95,6 +95,30 @@ class AmsBackendHappyHareTestHelper : public AmsBackendHappyHare {
                                   helix::IMoonrakerClient* client = nullptr)
         : AmsBackendHappyHare(api, client), has_api_(api != nullptr) {}
 
+    helix::DryerInfo get_dryer_info(int unit = 0) const {
+        return dryer_info_of(unit);
+    }
+    /// The dryer, with the backend marked running as its commands require.
+    helix::IDryer& running_dryer() {
+        running_ = true;
+        return *as<helix::IDryer>();
+    }
+    helix::AmsError start_drying(float temp_c, int duration_min, int fan_pct = -1, int unit = 0) {
+        return running_dryer().start_drying(temp_c, duration_min, fan_pct, unit);
+    }
+    helix::AmsError start_drying_request(const helix::DryingRequest& request) {
+        return running_dryer().start_drying_request(request);
+    }
+    helix::AmsError update_drying(float temp_c, int duration_min, int fan_pct, int unit) {
+        return running_dryer().update_drying(temp_c, duration_min, fan_pct, unit);
+    }
+    helix::AmsError stop_drying(int unit) {
+        return running_dryer().stop_drying(unit);
+    }
+    helix::AmsError stop_drying_gates(int unit, const std::vector<int>& gates) {
+        return running_dryer().stop_drying_gates(unit, gates);
+    }
+
     /**
      * @brief Initialize test gates with default SlotInfo
      * @param count Number of gates to create
@@ -298,8 +322,9 @@ class AmsBackendHappyHareTestHelper : public AmsBackendHappyHare {
     AmsError execute_gcode(const std::string& gcode, helix::SharedCallback<void()> on_complete,
                            helix::SharedCallback<void(const MoonrakerError&)> on_error,
                            bool silent) override {
-        // A test that hands in a recording API reads the sends there.
+        // A test that hands in an API has it answer.
         if (has_api_) {
+            captured_gcodes.push_back(gcode);
             return AmsBackendHappyHare::execute_gcode(gcode, std::move(on_complete),
                                                       std::move(on_error), silent);
         }
@@ -535,21 +560,6 @@ using HhFourGates = HhFourGatesOf<HhHelper>;
 
 using HhFourGatesWithClient = HhFourGatesOf<HhHelperWithClient>;
 
-static SlotInfo funnel_cleared_copy(const SlotInfo& original) {
-    SlotInfo cleared = original;
-    cleared.material.clear();
-    cleared.color_rgb = helix::kAmsDefaultSlotColor;
-    cleared.color_name.clear();
-    cleared.multi_color_hexes.clear();
-    cleared.brand.clear();
-    cleared.catalog_id.clear();
-    cleared.product_name.clear();
-    cleared.clear_spoolman_link();
-    cleared.remaining_weight_g = -1;
-    cleared.total_weight_g = -1;
-    return cleared;
-}
-
 inline void connect_with_fixture(AmsBackendHappyHareTestHelper& helper,
                                  helix::test::FakeMoonrakerClient& client,
                                  const nlohmann::json& fx);
@@ -628,6 +638,10 @@ inline std::vector<std::string> unit_scoped_commands(AmsBackendHappyHareTestHelp
     helper.execute_device_action("motors_toggle", std::any(true));
     helper.execute_device_action("motors_toggle", std::any(false));
     CHECK(helper.start_drying(50.0f, 60, -1, drying_unit).success());
+    HappyHareTestAccess::dryer_info(helper).active = true;
+    for (auto& state : HappyHareTestAccess::gate_drying_states(helper)) {
+        state = "active";
+    }
     CHECK(helper.update_drying(55.0f, -1, -1, drying_unit).success());
     CHECK(helper.stop_drying(drying_unit).success());
     helper.execute_device_action("servo_up", {});

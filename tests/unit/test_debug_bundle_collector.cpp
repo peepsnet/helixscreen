@@ -4,8 +4,6 @@
 #include "../helix_test_fixture.h"
 #include "../lvgl_test_fixture.h"
 #include "../test_helpers/printer_state_test_access.h"
-#include "../ui_test_utils.h"
-#include "app_constants.h"
 #include "app_globals.h"
 #include "board_identity.h"
 #include "config.h"
@@ -21,6 +19,7 @@
 #include "system/diag_upload_gate.h"
 #include "system/kernel_log.h"
 #include "system/log_collector.h"
+#include "system/text_sanitizer.h"
 #include "system/update_checker.h"
 #include "test_helpers/scoped_env.h"
 #include "test_helpers/scoped_update_urls.h"
@@ -323,7 +322,7 @@ TEST_CASE("DebugBundleCollector: sanitize_value redacts secrets and identifiers"
     };
     for (const Row& r : rows) {
         INFO("input: " << r.input);
-        CHECK(helix::DebugBundleCollector::sanitize_value(r.input) == r.expected);
+        CHECK(helix::sanitize_value(r.input) == r.expected);
     }
 
     // Redactions inside a line keep the text around them
@@ -409,7 +408,7 @@ TEST_CASE("DebugBundleCollector: sanitize_value redacts secrets and identifiers"
          {"paired_tokens"}},
     };
     for (const Inline& r : inline_rows) {
-        const auto result = helix::DebugBundleCollector::sanitize_value(r.input);
+        const auto result = helix::sanitize_value(r.input);
         INFO("input: " << r.input << " -> " << result);
         for (const char* gone : r.gone) {
             CHECK(result.find(gone) == std::string::npos);
@@ -420,27 +419,23 @@ TEST_CASE("DebugBundleCollector: sanitize_value redacts secrets and identifiers"
     }
     // A person's own words lose only a word that is unmistakably a credential
     const std::string note = "the wifi password: does not work, screen is black";
-    CHECK(helix::DebugBundleCollector::sanitize_value(note, true) == note);
-    CHECK(helix::DebugBundleCollector::sanitize_value("password: Hunter22 fails", true) ==
-          "password: [REDACTED] fails");
-    CHECK(helix::DebugBundleCollector::sanitize_value("lancode: 12345678", true) ==
-          "lancode: [REDACTED]");
-    CHECK(helix::DebugBundleCollector::sanitize_value("; token = 3") == "; token = 3");
-    CHECK(helix::DebugBundleCollector::sanitize_value("tokens: 12") == "tokens: 12");
+    CHECK(helix::sanitize_value(note, true) == note);
+    CHECK(helix::sanitize_value("password: Hunter22 fails", true) == "password: [REDACTED] fails");
+    CHECK(helix::sanitize_value("lancode: 12345678", true) == "lancode: [REDACTED]");
+    CHECK(helix::sanitize_value("; token = 3") == "; token = 3");
+    CHECK(helix::sanitize_value("tokens: 12") == "tokens: 12");
 }
 
 TEST_CASE("DebugBundleCollector: sanitize_value fails closed on a pattern that gives up",
           "[debug-bundle][sanitize][privacy]") {
-    // A boundary-dense word run makes the email pattern backtrack past the
-    // matcher's step limit before it reaches the address: the line is withheld.
+    // A boundary-dense run makes the password-hash pattern backtrack past the
+    // matcher's step limit, so the line is withheld.
     std::string dense;
     while (dense.size() < 3900)
-        dense += "a-b.c_";
-    CHECK(helix::DebugBundleCollector::sanitize_value(dense + " owner@example.com") ==
-          "[REDACTED]");
+        dense += "a-";
+    CHECK(helix::sanitize_value(dense + " 2 $ owner@example.com") == "[REDACTED]");
 
-    const std::string out =
-        helix::DebugBundleCollector::sanitize_value(dense + " password=hunter2");
+    const std::string out = helix::sanitize_value(dense + " password=hunter2");
     CHECK(out.find("hunter2") == std::string::npos);
 }
 
@@ -688,7 +683,7 @@ TEST_CASE("DebugBundleCollector: config bodies sanitize per line, not whole-file
     body += std::string(5000, 'x'); // push the file past the 4 KB guard
     body += "\n";
 
-    const std::string clean = helix::DebugBundleCollector::sanitize_text_block(body);
+    const std::string clean = helix::sanitize_text_block(body);
 
     // Structure survives - the whole file was NOT collapsed to one marker.
     CHECK(clean.find("kinematics: corexy") != std::string::npos);
@@ -778,7 +773,12 @@ TEST_CASE_METHOD(DebugBundleTestFixture,
     freeze.log_tail = "link to aa:bb:cc:dd:ee:ff up";
     REQUIRE(helix::freeze_report::save(freeze));
 
-    const auto bundle = helix::DebugBundleCollector::collect();
+    // As a bundle made while the UI thread is stuck: it says what it lacks.
+    helix::BundleOptions options;
+    options.ui_unavailable = "screen frozen for 40 s";
+    const auto bundle = helix::DebugBundleCollector::collect(options);
+    CHECK(bundle["printer"]["unavailable"] == "screen frozen for 40 s");
+    CHECK(bundle["ui_perf"]["unavailable"] == "screen frozen for 40 s");
     REQUIRE(bundle.contains("freeze_report"));
     const auto text = bundle["freeze_report"].get<std::string>();
     CHECK(text.find("main loop stopped for 20001 ms") != std::string::npos);

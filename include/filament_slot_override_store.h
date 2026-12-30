@@ -15,7 +15,9 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include "hv/json.hpp" // JSON_HPP_OK: LaneDataRecord holds the wire json by value
 
@@ -115,6 +117,34 @@ inline constexpr const char* kHelixKeysNamespace = "helix-screen";
 struct LaneDataRecord {
     FilamentSlotOverride record;
     nlohmann::json wire;
+    std::string key{}; ///< The database key it was read under; empty for the style's own
+    /// In a store that knows its lanes by name: the numbered keys the lane's record is or was
+    /// under. The next write or clear of the lane deletes them.
+    std::vector<std::string> numbered_keys{};
+    /// The record has yet to move to its lane's name, or its old copy to be deleted.
+    bool move_due = false;
+};
+
+/// For a namespace whose records belong to a lane's NAME, since the slot a lane has changes with
+/// the units present: which lane is which slot now, and which lane a record that carries only a
+/// number is about.
+struct NamedLanes {
+    std::vector<std::string> by_slot;
+    std::vector<std::string> by_number;
+};
+
+/// Where the bypass record sits among the slots of a store with NamedLanes, clear of any lane.
+/// Its key there is kBypassLaneName.
+inline constexpr int kNamedBypassIndex = kLanesPerBackend - 1;
+
+/// Why a lane record is written.
+enum class WriteCause {
+    User,
+    /// The firmware's reading. Every HelixScreen on the printer sees the same reading, one of them
+    /// perhaps as the echo of its own edit, so the record is read first and left alone when it is
+    /// no longer the one the store knows, or when a newer write of ours began. Dropped that way,
+    /// the write still calls back with success and on_written.
+    Reading,
 };
 
 /// Raw firmware copies (is_firmware_copy()) by slot.
@@ -147,6 +177,15 @@ using FirmwareCopies = std::unordered_map<int, nlohmann::json>;
 [[nodiscard]] std::unordered_map<int, LaneDataRecord>
 parse_namespace_document(const nlohmann::json& namespace_doc, LaneKeyStyle key_style,
                          const std::string& log_tag = "shared", FirmwareCopies* copies = nullptr);
+
+/// The same for a store with NamedLanes. A record under a lane's name is that lane's; one under a
+/// number is lanes.by_number's, and wins over the named one only when it was written later, by an
+/// older HelixScreen. A numbered record equal to a named one is what a move cut short left behind,
+/// so it is that lane's whatever its number says now. A record no slot answers for is left out and
+/// never touched.
+[[nodiscard]] std::unordered_map<int, LaneDataRecord>
+parse_named_records(const nlohmann::json& namespace_doc, const NamedLanes& lanes,
+                    const std::string& log_tag);
 
 /// Reads and writes one backend's lane records in Moonraker's database. There
 /// is no local copy: what the last read returned is all it holds, and a write
@@ -185,11 +224,21 @@ class FilamentSlotOverrideStore {
         read_required_ = true;
     }
 
+    /// Key the records by lane name from here on. Call again whenever a slot's lane changes: a
+    /// read already out no longer counts as current.
+    void name_lanes(NamedLanes lanes);
+
+    /// Move each numbered record the last read placed on a lane to that lane's name: written
+    /// there first, deleted under its number once that landed, and finish a move cut short. Each
+    /// lane is tried once in a store's life, so a database that refuses is not asked over and over.
+    void migrate_numbered_records();
+
     /// Where the store's writes stood when a read was sent. A read whose
     /// reply arrives after a write was in flight or landed may predate it.
     struct ReadTicket {
         std::uint64_t writes_landed = 0;
         bool no_write_in_flight = true;
+        std::uint64_t lanes_named = 0;
     };
     [[nodiscard]] ReadTicket read_ticket() const;
     /// True when no write was in flight when @p ticket was taken, none is in
@@ -224,7 +273,8 @@ class FilamentSlotOverrideStore {
 
     /// Write @p override as slot @p slot_index's record. Refused, with an
     /// error, when the record last read for the slot names another writer.
-    void save_async(int slot_index, const FilamentSlotOverride& override, SaveCallback cb);
+    void save_async(int slot_index, const FilamentSlotOverride& override, SaveCallback cb,
+                    WriteCause cause = WriteCause::User);
 
     /// Whether the record last read for @p slot_index names another writer, so
     /// a save would be refused (Lane Status Surface S2).
@@ -233,7 +283,7 @@ class FilamentSlotOverrideStore {
     }
 
     /// Delete slot @p slot_index's record, under the same writer rule.
-    void clear_async(int slot_index, SaveCallback cb);
+    void clear_async(int slot_index, SaveCallback cb, WriteCause cause = WriteCause::User);
 
     /// Write @p key in kHelixKeysNamespace: one plain value of HelixScreen's
     /// own (not a lane record), shared by every client on the printer. Kept out
@@ -266,6 +316,9 @@ class FilamentSlotOverrideStore {
     /// Why a write to @p slot_index is refused, or empty when it may go.
     [[nodiscard]] std::string writer_refusal(int slot_index) const;
 
+    /// save_async() and clear_async(): a null @p record deletes.
+    void write_record(int slot_index, nlohmann::json record, WriteCause cause, SaveCallback cb);
+
     IMoonrakerAPI* api_;
     std::string backend_id_;
     LaneKeyStyle key_style_;
@@ -276,16 +329,29 @@ class FilamentSlotOverrideStore {
     std::function<void(int)> on_write_failed_;
 
     mutable std::mutex mutex_;
-    /// The writer of each slot's record at the last read.
-    std::unordered_map<int, std::string> writers_;
     bool read_required_ = false;
     bool read_adopted_ = false;
     ExtrasFields extras_fields_;
+    std::shared_ptr<const NamedLanes> lanes_; ///< null: records are keyed by slot number
+    std::uint64_t lanes_named_ = 0;           ///< name_lanes() calls
+    std::unordered_set<int> migrated_;        ///< slots migrate_numbered_records() has tried
 
     /// Shared with the write callbacks, which may outlive the store.
     struct WriteClock {
         std::atomic<int> in_flight{0};
         std::atomic<std::uint64_t> landed{0};
+        std::mutex mutex; ///< Guards what follows
+        /// Each slot's record as last read, or as our last write left it.
+        std::unordered_map<int, nlohmann::json> held;
+        /// The key each held record was read under. A write goes there: under another key it would
+        /// be a second record for the slot, and a clear would leave the first one standing.
+        std::unordered_map<int, std::string> keys;
+        std::unordered_map<int, std::vector<std::string>> numbered; ///< numbered_keys, by slot
+        std::unordered_set<int> move_due;                           ///< LaneDataRecord::move_due
+        std::unordered_map<int, std::uint64_t> turns;               ///< Writes begun per slot
+        /// Orders the sends themselves. No callback of a write takes it; recursive for one that
+        /// answers at once and starts another.
+        std::recursive_mutex send_order;
     };
     std::shared_ptr<WriteClock> clock_ = std::make_shared<WriteClock>();
 
@@ -300,7 +366,8 @@ class FilamentSlotOverrideStore {
 /// falls back to what Moonraker holds.
 void save_override_async(FilamentSlotOverrideStore* store, int slot_index,
                          const FilamentSlotOverride& record, const std::string& tag,
-                         const char* noun, LaneId lane = kInvalidLaneId);
+                         const char* noun, LaneId lane = kInvalidLaneId,
+                         WriteCause cause = WriteCause::User);
 
 /// Schedule @p store's deletion of @p slot_index's record. How it ends is how @p lane's pending
 /// edit ends, unless a later edit has been filed since: acknowledged, or withdrawn with the
@@ -417,6 +484,12 @@ inline constexpr const char* kBypassLaneName = "bypass";
 /// material, color, brand and name.
 [[nodiscard]] bool same_bypass_spool(const FilamentSlotOverride& a, const FilamentSlotOverride& b);
 
+/// Whether @p record already describes a machine reading of @p material and @p color. A brand
+/// either side leaves out says nothing.
+[[nodiscard]] bool record_states_reading(const FilamentSlotOverride& record,
+                                         const std::string& material, std::optional<uint32_t> color,
+                                         const std::string& brand = {});
+
 /// The bypass spool's record in one namespace read, with the index it sits at.
 [[nodiscard]] std::optional<std::pair<int, FilamentSlotOverride>>
 find_bypass_record(const std::unordered_map<int, LaneDataRecord>& records);
@@ -517,8 +590,12 @@ class SlotFingerprintTracker {
 /// their lifetime. Call with the same lock discipline the backend uses around
 /// observe(): the seeding is synchronous here, the sink later runs inline
 /// under that lock, which is the one that guards the store pointer.
+///
+/// `holds_writes`, asked under the same lock, keeps the sink off a slot whose
+/// record no reading may write for now.
 void bind_fingerprint_persistence(SlotFingerprintTracker& tracker,
                                   std::unique_ptr<FilamentSlotOverrideStore>& store,
-                                  std::unordered_map<int, FilamentSlotOverride>& overrides);
+                                  std::unordered_map<int, FilamentSlotOverride>& overrides,
+                                  helix::SharedCallback<bool(int)> holds_writes = nullptr);
 
 } // namespace helix::ams

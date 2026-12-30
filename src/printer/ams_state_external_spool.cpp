@@ -42,9 +42,9 @@ constexpr int kOwnBypassIndex = 0;
 
 constexpr const char* kBypassTag = "[AmsState bypass]";
 
-/// How long a new filament system's startup frames have before an unclaimed
-/// toolhead counts: a system still preparing its lanes has not said yet which
-/// one, if any, holds the filament.
+/// How long the startup frames of a new filament system, or of one Klipper has
+/// just restarted, have before an unclaimed toolhead counts: a system still preparing its lanes has
+/// not said yet which one, if any, holds the filament.
 constexpr uint32_t kUnclaimedToolheadGraceMs = 15'000;
 } // namespace
 
@@ -436,6 +436,10 @@ void AmsState::take_orphaned_bypass_record(uint64_t connection, const std::strin
 void AmsState::restart_unclaimed_toolhead_grace() {
     assert_main_thread();
     unclaimed_toolhead_gate_.reset();
+    start_unclaimed_toolhead_grace();
+}
+
+void AmsState::start_unclaimed_toolhead_grace() {
     unclaimed_toolhead_grace_over_ = false;
     unclaimed_toolhead_grace_timer_.reset();
     if (!lv_is_initialized()) {
@@ -525,6 +529,11 @@ void AmsState::persist_external_spool_identity() {
     const helix::ams::LaneSources sources = helix::ams::lane_sources(helix::ams::kBypassLaneId);
     std::optional<helix::ams::FilamentSlotOverride> record = bypass_record();
     if (!sources.spoolman.has_value() || !sources.record.has_value() || !record.has_value()) {
+        return;
+    }
+    // The record read so far predates an edit still on its way, so amending it
+    // would write that edit away.
+    if (sources.pending.has_value()) {
         return;
     }
     std::unordered_map<int, helix::ams::FilamentSlotOverride> amended{{kOwnBypassIndex, *record}};

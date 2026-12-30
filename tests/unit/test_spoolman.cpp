@@ -10,6 +10,7 @@
 #include "test_helpers/mock_client_subclass.h"
 
 #include <algorithm>
+#include <array>
 #include <optional>
 
 #include "../catch_amalgamated.hpp"
@@ -41,8 +42,25 @@ TEST_CASE("Spoolman display names read vendor, filament name, material", "[filam
         CHECK(filament.display_name() == row.filament);
     }
 
+    // A list adds the color: the saved name, else the hex's, never beside one in the name.
+    using Listed = std::array<const char*, 3>;
+    for (const auto& [name, saved, listed] :
+         {Listed{"Matte", "", "Matte White"}, Listed{"Matte", "Bone", "Matte Bone"},
+          Listed{"Skyblue", "", "Skyblue"}, Listed{"Dark Blue", "Dark Blue", "Dark Blue"},
+          Listed{"Standard", "Tan", "Standard Tan"}}) {
+        SpoolInfo spool;
+        spool.filament_name = name;
+        spool.color_name = saved;
+        spool.color_hex = "FFFFFF";
+        CHECK(spool.list_name() == listed);
+    }
+    SpoolInfo from_lane;
+    from_lane.material = "ASA";
+    from_lane.color_hex = "808080"; // the lane default: no color set
+    CHECK(from_lane.list_name() == "ASA");
+
+    CHECK(VendorInfo{}.display_name() == "Unknown Vendor");
     VendorInfo vendor;
-    CHECK(vendor.display_name() == "Unknown Vendor");
     vendor.name = "Hatchbox";
     CHECK(vendor.display_name() == "Hatchbox");
 }
@@ -200,18 +218,20 @@ TEST_CASE("parse_spool_info reads temperatures, ids and the initial weight (#108
         int id, filament_id, vendor_id;
         int nozzle, bed;
         double initial_g;
+        std::string color;
     };
     const Row rows[] = {
         {"set", R"({"id": 7, "initial_weight": 800,
+                    "extra": {"tool_color_name": "\"Navy\"", "color_name": "\"Dark Blue\""},
                     "filament": {"id": 3, "weight": 1000, "vendor": {"id": 5},
                                  "settings_extruder_temp": 240, "settings_bed_temp": 80}})",
-         7, 3, 5, 240, 80, 800},
-        {"null", R"({"id": null, "initial_weight": null,
+         7, 3, 5, 240, 80, 800, "Dark Blue"},
+        {"null", R"({"id": null, "initial_weight": null, "extra": {"tool_color_name": "\"Sky\""},
                      "filament": {"id": null, "weight": 750, "vendor": {"id": null},
                                   "settings_extruder_temp": null, "settings_bed_temp": null}})",
-         0, 0, 0, 0, 0, 750},
+         0, 0, 0, 0, 0, 750, "Sky"},
         {"absent", R"({"id": 9, "remaining_weight": 600, "used_weight": 150, "filament": {}})", 9,
-         0, 0, 0, 0, 750},
+         0, 0, 0, 0, 750, ""},
     };
     for (const auto& row : rows) {
         INFO(row.name);
@@ -222,6 +242,7 @@ TEST_CASE("parse_spool_info reads temperatures, ids and the initial weight (#108
         CHECK(info.nozzle_temp_recommended == row.nozzle);
         CHECK(info.bed_temp_recommended == row.bed);
         CHECK(info.initial_weight_g == Catch::Approx(row.initial_g));
+        CHECK(info.color_name == row.color);
 
         SlotInfo slot;
         apply_spool_to_slot(slot, info);
@@ -286,7 +307,8 @@ static std::vector<SpoolInfo> make_filter_test_spools() {
     s4.id = 42;
     s4.vendor = "Hatchbox";
     s4.material = "PLA";
-    s4.filament_name = "White";
+    s4.filament_name = "Matte";
+    s4.color_hex = "FFFFFF";
     spools.push_back(s4);
 
     return spools;
@@ -304,59 +326,32 @@ TEST_CASE("filter_spools matches every term against id, vendor, material, name a
         std::vector<int> ids;
     };
     const Row rows[] = {
-        {"", {1, 2, 3, 42}},
-        {"   ", {1, 2, 3, 42}},
-        {"PLA", {1, 42}},
-        {"polymaker", {1, 3}},
-        {"polymaker pla", {1}},
-        {"ESUN petg", {2}},
-        {"#42", {42}},
-        {"42", {42}},
-        {"blue", {2}},
-        {"nonexistent", {}},
-        {"shelf", {1, 3}},
-        {"shelf pla", {1}},
-        {"hatchbox", {42}}, // a spool with no location still matches
-        {"poly", {1, 3}},
-        // Typos: a dropped letter, a wrong letter, a transposition.
-        {"polmaker", {1, 3}},
-        {"peyg", {2}},
-        {"htachbox", {42}},
-        {"polmaker pla", {1}},
-        {"pls", {1, 42}},
-        {"xya", {}},
+        {"", {1, 2, 3, 42}}, {"   ", {1, 2, 3, 42}}, {"PLA", {1, 42}},
+        {"ESUN petg", {2}},  {"#42", {42}},          {"blue", {2}},
+        {"shelf", {1, 3}},   {"poly", {1, 3}},       {"polmaker", {1, 3}}, // a dropped letter
+        {"peyg", {2}},                                                     // a wrong letter
+        {"htachbox", {42}},                                                // a transposition
+        {"pls", {1, 42}},    {"white", {42}}, // named from its hex, on a spool with no location
         {"xyz", {}},
     };
-    for (const auto& row : rows) {
-        INFO("query \"" << row.query << "\"");
-        std::vector<int> got;
-        for (const auto& s : filter_spools(spools, row.query))
-            got.push_back(s.id);
-        CHECK(got == row.ids);
-    }
-    CHECK(filter_spools(std::vector<SpoolInfo>{}, "PLA").empty());
-}
-
-TEST_CASE("filter_spools gives the inline result over prebuilt or stale searchable text",
-          "[filament][filter]") {
-    const auto spools = make_filter_test_spools();
     std::vector<std::string> prebuilt;
     for (const auto& s : spools)
         prebuilt.push_back(build_searchable_text(s));
     // Wrong size, as after the inventory changed since the precompute.
     const std::vector<std::string> stale(2, "#1 whatever");
-
-    auto ids = [](const std::vector<SpoolInfo>& found) {
+    const auto ids = [](const std::vector<SpoolInfo>& found) {
         std::vector<int> out;
         for (const auto& s : found)
             out.push_back(s.id);
         return out;
     };
-    for (const char* q : {"", "poly", "polymeker", "#42", "polymaker shelf", "zzz nothing"}) {
-        INFO("query: " << q);
-        CHECK(ids(filter_spools(spools, q, prebuilt)) == ids(filter_spools(spools, q)));
-        CHECK(ids(filter_spools(spools, q, stale)) == ids(filter_spools(spools, q)));
+    for (const auto& row : rows) {
+        INFO("query \"" << row.query << "\"");
+        CHECK(ids(filter_spools(spools, row.query)) == row.ids);
+        CHECK(ids(filter_spools(spools, row.query, prebuilt)) == row.ids);
+        CHECK(ids(filter_spools(spools, row.query, stale)) == row.ids);
     }
+    CHECK(filter_spools(std::vector<SpoolInfo>{}, "PLA").empty());
 }
 
 namespace {

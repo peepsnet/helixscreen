@@ -170,37 +170,59 @@ def test_profile_bad_types_take_defaults():
 # --------------------------------------------------------------------------
 
 
-def homes(gcode, **kw):
-    return {"homing_override": dict(kw, gcode=gcode)}
+def homes(gcode, macros=None, **kw):
+    return dict({"homing_override": dict(kw, gcode=gcode)},
+                **{"gcode_macro " + name: {"gcode": text} for name, text in (macros or {}).items()})
 
 
-@pytest.mark.parametrize(
-    "settings, kin, expected",
-    [
-        ({}, "corexy", (True, None, False)),
-        (homes("G28 Z", axes="z"), "corexy", (True, None, False)),
-        (homes("G28 X\nG28 Y", axes="xyz"), "corexy", (True, None, True)),
-        (homes("G28 X Y\nG1 X100 Y100\nG28 Z", axes="xyz"), "corexy",
-         (False, "override_homes_z", True)),
-        (homes("G28 ; all"), "cartesian", (False, "override_homes_z", True)),
-        (homes(["G28 X0", "g28 z0"], axes="xy"), "corexy", (False, "override_homes_z", True)),
-        ({}, "delta", (False, "delta_kinematics", False)),
-        (homes("G28 X\nG28 Y", axes="xyz", set_position_z=0.0), "corexy",
-         (False, "override_sets_z", True)),
-        (homes("_HOME_X\n_HOME_Y\n_HOME_Z", axes="xyz"), "corexy",
-         (False, "override_unknown", True)),
-        (homes("{% if 'x' not in printer.toolhead.homed_axes %}\nG28 X\n{% endif %}\n"
-               "G90\nG1 X100 F6000\nG28 Y", axes="xyz"), "corexy", (True, None, True)),
-        (homes("SET_KINEMATIC_POSITION Z=0\nG28 X Y", axes="xy"), "corexy",
-         (False, "override_unknown", True)),
-        (homes("{% if 'x' not in params %}_HOME_Z{% endif %}\nG28 X Y", axes="xyz"), "corexy",
-         (False, "override_unknown", True)),
-        (homes("{% if True %}G28 Z{% endif %}", axes="xyz"), "corexy",
-         (False, "override_homes_z", True)),
-    ],
-)
-def test_check_xy_homing(settings, kin, expected):
-    assert check_xy_homing(settings, kin) == HomingCheck(*expected)
+# A sensorless Voron: G28 X Y runs the first two branches only.
+SENSORLESS = """{% set home_all = 'X' not in params and 'Y' not in params and 'Z' not in params %}
+{% if home_all or 'X' in params %}\n_HOME_X\n{% endif %}
+{% if home_all or 'Y' in params %}\n_HOME_Y\n{% endif %}
+{% if home_all or 'Z' in params %}\nG28 Z\nG1 Z10\n{% endif %}"""
+HOME_X = "SET_TMC_CURRENT STEPPER=stepper_x CURRENT={cur}\nG28 X\nG91\nG1 X-10 F1200\nG90"
+HOME_Y = "{% if 'y' in printer.toolhead.homed_axes %}\nG1 Y{y_up} F3000\n{% endif %}\nG28 Y"
+
+
+def sensorless(home_x=HOME_X, **more):
+    return homes(SENSORLESS, dict({"_home_x": home_x, "_home_y": HOME_Y}, **more))
+
+
+@pytest.mark.parametrize("settings, reason", [
+    ({}, None),
+    (homes("G28 Z", axes="z"), None),
+    (homes("G28 X\nG28 Y"), None),
+    (homes("{% if 'x' not in printer.toolhead.homed_axes %}\nG28 X\n{% endif %}\n"
+           "G90\nG1 X100 F6000\nG28 Y"), None),
+    (sensorless(), None),
+    (sensorless("_SPLIT", _split="G28 X{% if params.Z is defined %}Z{% endif %}"), None),
+    ({"gcode_macro g28": {"gcode": "G28.1 {rawparams}", "rename_existing": "G28.1"}}, None),
+    (homes("G28 X Y\nG1 X100 Y100\nG28 Z"), "override_homes_z"),
+    (homes("G28 ; all"), "override_homes_z"),
+    (homes(["G28 X0", "g28 z0"], axes="xy"), "override_homes_z"),
+    (homes("{% if True %}G28 Z{% endif %}"), "override_homes_z"),
+    (homes("{% if not params.X %}G28 Z{% endif %}"), "override_homes_z"),    # `X` alone is empty
+    (homes(SENSORLESS.replace("home_all or 'Z' in", "printer.idle or 'Z' in"),
+           {"_home_x": HOME_X, "_home_y": HOME_Y}), "override_homes_z"),
+    (sensorless("G28 X\nG28"), "override_homes_z"),
+    ({"gcode_macro G28": {"gcode": "G0028", "rename_existing": "G0028"}}, "override_homes_z"),
+    (homes("G28 X\nG28 Y", set_position_z=0.0), "override_sets_z"),
+    (homes("_HOME_X\n_HOME_Y\n_HOME_Z"), "override_unknown"),
+    (homes("SET_KINEMATIC_POSITION Z=0\nG28 X Y", axes="xy"), "override_unknown"),
+    (homes("{% if 'x' not in params %}_HOME_Z{% endif %}\nG28 X Y"), "override_unknown"),
+    (homes("G28 X Y\nG90\nG1 Z10"), "override_unknown"),
+    (sensorless("G28 X\nG91\nG1 X-10Z-2"), "override_unknown"),
+    (sensorless("G28 X\nPROBE"), "override_unknown"),
+    (sensorless("G28 X\n_HOME_X"), "override_unknown"),                      # calls itself
+    (sensorless("G28 X {axes}"), "override_unknown"),
+    (sensorless("G28 {% if printer.idle %}X{% endif %}"), "override_unknown"),  # else a bare G28
+    (sensorless("G28 X\nRESTORE_GCODE_STATE NAME=a MOVE=1"), "override_unknown"),
+    (sensorless("G28 X\n{% if printer.idle %}"), "override_unknown"),
+])
+def test_check_xy_homing(settings, reason):
+    replaced = settings != {} and settings.get("homing_override", {}).get("axes") != "z"
+    assert check_xy_homing(settings, "corexy") == HomingCheck(reason is None, reason, replaced)
+    assert check_xy_homing(settings, "delta") == HomingCheck(False, "delta_kinematics", False)
 
 
 # --------------------------------------------------------------------------
@@ -273,11 +295,20 @@ def test_parse_profile_reads_listed_and_reason():
     assert parse_profile({"tier": 0, "reason": 7}).reason is None
 
 
+def z_motors(*leads, **more):
+    return dict({"stepper_z%s" % (i or ""): {"rotation_distance": d} for i, d in enumerate(leads)},
+                **more)
+
+
 @pytest.mark.parametrize(
     "settings, status, qidi, expected",
     [
         ({}, {}, False, None),
-        ({"printer": {"kinematics": "corexy"}, "z_tilt": {}}, {}, False, None),
+        (z_motors(8.0), {}, False, None),
+        (z_motors(4.0, 4.0, 4.0, z_tilt={}), {}, False, None),
+        (z_motors(4.0, 4.1), {}, False, "gantry_drops"),
+        (z_motors(8.0, 8.0, 8.0), {}, False, "gantry_drops"),
+        (z_motors(4.0, None), {}, False, "gantry_drops"),
         ({"quad_gantry_level": {"gantry_corners": []}}, {}, False, "gantry_drops"),
         ({}, {"print_stats": {"state": "standby", "power_loss": 0}}, False, "firmware_recovery"),
         ({}, {"print_stats": {"state": "standby", "power_loss": None}}, False, None),
@@ -417,11 +448,7 @@ def test_an_unlisted_printer_klipper_rules_out_is_unavailable(helix, settings, s
     "settings, kinematics, reason",
     [
         ({}, "delta", "delta_kinematics"),
-        ({"homing_override": {"axes": "xyz", "gcode": "G28 Z\nG28 X Y"}}, "corexy",
-         "override_homes_z"),
         ({"homing_override": {"gcode": "MY_HOME_ALL"}}, "corexy", "override_unknown"),
-        ({"homing_override": {"gcode": "G28 X Y", "set_position_z": 5}}, "corexy",
-         "override_sets_z"),
     ],
 )
 def test_an_unlisted_printer_with_unsafe_xy_homing_acts_at_tier_0(helix, settings, kinematics,
@@ -802,6 +829,7 @@ def test_build_record_reads_every_section_4_1_field():
         "toolhead_pos": [10.0, 20.0, 0.8, 500.0], "live_pos": [9.5, 19.5, 0.8, 498.2],
         "gcode_pos": [10.0, 20.0, 0.6, 12.0], "layer": 4, "total_layers": 90,
         "print_duration": 120.5, "filament_used": 33.0,
+        "skew": None,
         "gcode_offset": [0.0, 0.0, 0.2, 0.0], "abs_coord": True, "abs_extrude": False,
         "speed": 100.0, "speed_factor": 1.0, "extrude_factor": 0.95,
         "heaters": {"extruder": {"target": 220.0, "temp": 219.6},
@@ -974,6 +1002,7 @@ def test_snapshots_are_saved_while_printing(plr):
     assert plr.store.load()["file_position"] == 300
     tick(plr, 0.1, **printing_status(310, layer=2))
     assert plr.store.load()["layer"] == 2                    # layer change saves at once
+    assert plr.store.load()["prev_live"] == [9.5, 19.5, 0.8, 498.2]
 
 
 def test_nothing_is_saved_without_a_job_when_idle_or_switched_off(plr, helix):
@@ -1395,6 +1424,8 @@ class FakePrinter:
     the nozzle and bed temperatures it was sent at."""
 
     def __init__(self):
+        self.settings = {}
+        self.config = {}
         self.bed = 55.0
         self.chamber = 25.0
         self.nozzle = 25.0
@@ -1404,6 +1435,9 @@ class FakePrinter:
         self.heats = True
         self.homed = ""
         self.state = "standby"
+        self.seeks = True                 # M26 moves the position of a file not yet started
+        self.file_position = 0
+        self.travels = []                 # Z of every XY move and XY homing
         self.idle = []                    # idle_timeout states to answer, one per query
         self.fail_on = None
         self.nozzle_rate = None
@@ -1432,6 +1466,7 @@ class FakePrinter:
                 self.chamber = float(line.split("TARGET=")[1])
             elif words[0] == "G28":
                 self.homed = "".join(sorted(set(self.homed) | {"x", "y"}))
+                self.travels.append(self.z)
             elif words[0] == "SET_KINEMATIC_POSITION":
                 homed = line.split("SET_HOMED=")[1].split()[0].lower() \
                     if "SET_HOMED=" in line and not self.old_klipper else "xyz"
@@ -1440,7 +1475,11 @@ class FakePrinter:
                     self.z = float(line.split("Z=")[1].split()[0])
             elif words[0] in ("G90", "G91"):
                 self.relative = words[0] == "G91"
+            elif words[0] == "M26" and self.seeks:
+                self.file_position = int(words[1][1:])
             elif words[0] in ("G0", "G1"):
+                if any(w[0] in "XY" for w in words[1:]):
+                    self.travels.append(self.z)
                 for w in words[1:]:
                     if w.startswith("Z"):
                         self.z = self.z + float(w[1:]) if self.relative else float(w[1:])
@@ -1455,6 +1494,8 @@ class FakePrinter:
             out["print_stats"] = {"state": self.state}
         if "idle_timeout" in objects:
             out["idle_timeout"] = {"state": self.idle.pop(0) if self.idle else "Ready"}
+        if "virtual_sdcard" in objects:
+            out["virtual_sdcard"] = {"file_position": self.file_position}
         if "heater_bed" in objects:
             if self.bed_rate is not None and self.bed < self.bed_target:
                 self.bed = min(self.bed_target, self.bed + self.bed_rate)
@@ -1475,7 +1516,8 @@ class FakePrinter:
                 "printer": {"kinematics": "corexy"},
                 "bed_mesh": {"mesh_min": [10.0, 10.0], "mesh_max": [210.0, 210.0]},
                 "stepper_x": {"position_endstop": 220.0},
-                "stepper_y": {"position_endstop": 220.0}}}
+                "stepper_y": {"position_endstop": 220.0},
+                **self.settings}, "config": self.config}
         return out
 
 
@@ -1484,6 +1526,49 @@ HEATERS_OFF = "M104 S0\nM140 S0\nSET_HEATER_TEMPERATURE HEATER=chamber TARGET=0\
 
 def sent(helix):
     return [c.args[0] for c in helix.klippy_apis.run_gcode.call_args_list]
+
+
+@pytest.mark.parametrize("name, on, skew", [
+    ("Lantern", True, "Lantern"), ("Lantern", False, ""), ("Lantern", None, None),
+    ("Unsaved", True, None)])
+def test_the_plan_brings_back_the_skew_correction_the_print_had(plr, resume, name, on, skew):
+    record = plr.store.load()
+    record.update(skew=name, skew_on=on)
+    # Klipper's settings lower the names, so the last of two profiles stays, and
+    # leave out a section with no options.
+    plr.printer.settings = {"skew_correction lantern": {
+        "xy_skew": 0.1, "xz_skew": 0.0, "yz_skew": 0.0}}
+    plr.printer.config = {"skew_correction": {}}
+    for profile, xy in (("Lantern", "0.005"), ("LANTERN", "0.1")):
+        plr.printer.config["skew_correction " + profile] = {
+            "xy_skew": xy, "xz_skew": "0.0", "yz_skew": "0.0"}
+    plr.store.write(fit_record(record)[0])
+    plan = run(plr.handle_plan(Req()))
+    assert plr._plan.skew == skew
+    assert ("accept_skew_unknown" in plan["requires"]) is (skew is None)
+    if skew:
+        assert plr._skew_factors(record) == (0.005, 0.0, 0.0)
+
+
+def test_a_save_that_does_not_tell_about_skew_keeps_the_last_answer_for_a_while(plr):
+    added(plr)
+    plr.skew_sections = {"skew_correction Lantern": {
+        "xy_skew": "0.005", "xz_skew": "0.0", "yz_skew": "0.0"}}
+
+    def saved(position, dt, head_x):
+        status = printing_status(position)
+        status["skew_correction"] = {"current_profile_name": "Lantern"}
+        status["gcode_move"] = dict(status.get("gcode_move") or {},
+                                    gcode_position=[100.0, 100.0, 0.8, 0.0], homing_origin=[0, 0, 0, 0])
+        status["toolhead"] = dict(status["toolhead"], position=[head_x, 100.0, 0.8, 500.0])
+        tick(plr, dt, **status)
+        return plr.store.load()["skew_on"]
+
+    assert saved(100, 0, 60.0) is None
+    assert saved(200, 2, 99.5) is True
+    assert saved(300, 2, 60.0) is True
+    assert saved(400, 2, 100.0) is False
+    assert saved(500, 40, 60.0) is None
 
 
 def test_status_offers_the_interrupted_job(plr, resume):
@@ -1618,7 +1703,8 @@ def test_prepare_then_commit_starts_the_job(plr, helix, resume, monkeypatch):
     monkeypatch.setattr(helix, "mark_helix_initiated", lambda *a: marks.append(a))
     plan_id = run(plr.handle_plan(Req()))["plan_id"]
     assert run(plr.handle_prepare(Req(plan_id=plan_id))) == {"ok": True}
-    prepare = sent(helix)
+    seek, reset, *prepare = sent(helix)
+    assert seek.startswith("M23 %s\nM26 S" % RESUME_LINK) and reset == "SDCARD_RESET_FILE"
     assert prepare[0] == "M140 S60"
     assert prepare[1] == "M104 S220"                        # in place, before anything moves
     assert prepare[2].startswith("SET_KINEMATIC_POSITION Z=0.8 SET_HOMED=Z\nG91\nG1 Z5 F300")
@@ -1638,7 +1724,7 @@ def test_prepare_then_commit_starts_the_job(plr, helix, resume, monkeypatch):
     assert steps == ["bed_wait", "nozzle_in_place", "lift", "nozzle_standby", "home_xy",
                      "bed_wait", "nozzle_in_place", "restore", "heat_nozzle", "purge",
                      "move_to_resume", "start"]
-    commit = sent(helix)[len(prepare):]
+    commit = sent(helix)[2 + len(prepare):]
     assert commit[0] == "M140 S60"                          # the bed is re-asserted first
 
 
@@ -1842,6 +1928,7 @@ def test_a_failed_start_unmarks_and_turns_heaters_off(plr, helix, resume, monkey
 
 @pytest.mark.parametrize("where, error", [
     ("homing", "plr_klippy_error: Endstop"),
+    ("seek", "plr_klippy_error: seek_ignored"),
     ("bed_heat", "plr_klippy_error: bed_wait timed out"),
     ("nozzle_heat_in_commit", "nozzle_in_place timed out"),
 ])
@@ -1853,6 +1940,8 @@ def test_a_failing_step_fails_safe(plr, helix, resume, where, error):
         plr.printer.nozzle = 25.0                       # cooled while the screen asked
     elif where == "bed_heat":
         plr.printer.heats = False
+    elif where == "seek":
+        plr.printer.seeks = False
     else:
         plr.printer.fail("G28", "Endstop x still triggered")
     with pytest.raises(Exception, match=error):
@@ -1860,7 +1949,8 @@ def test_a_failing_step_fails_safe(plr, helix, resume, where, error):
             commit(plr, plan_id)
         else:
             run(plr.handle_prepare(Req(plan_id=plan_id)))
-    assert sent(helix)[-1] == HEATERS_OFF
+    # An ignored M26 is found before anything heats.
+    assert sent(helix)[-1] == ("SDCARD_RESET_FILE" if where == "seek" else HEATERS_OFF)
     assert plr.store.load() is not None
 
 
@@ -2722,27 +2812,40 @@ def test_commit_after_losing_what_prepare_set_needs_a_new_prepare(plr, helix, re
     with pytest.raises(Exception, match="plr_stale_plan"):
         commit(plr, plan_id)
     assert plr._sequence is None
-    assert not any(s.startswith("M23") for s in sent(helix))
+    assert not any(s.endswith("M24") for s in sent(helix))
 
 
-def test_a_retried_prepare_never_redeclares_the_snapshot_z(plr, helix, resume):
+@pytest.mark.parametrize("lost_mesh", [0.0, 0.25])
+def test_a_retried_prepare_never_redeclares_the_snapshot_z(plr, helix, resume, lost_mesh):
+    """Without the job's mesh the frame sits lower by what it added, once."""
+    if lost_mesh:
+        plr.job["mesh"] = {"profile": "adaptive", "saved": False, "min": [0, 0], "max": [1, 1],
+                           "points": [[lost_mesh]]}
     plan_id = run(plr.handle_plan(Req()))["plan_id"]
     plr.printer.fail("G28", "Endstop x still triggered")
     with pytest.raises(Exception):
         run(plr.handle_prepare(Req(plan_id=plan_id)))
     plr.printer.fail_on = None
     before = len(sent(helix))
+    assert plr.printer.z == pytest.approx(5.8 - lost_mesh)
     run(plr.handle_prepare(Req(plan_id=plan_id)))
     retry = sent(helix)[before:]
     assert not any(s.startswith("SET_KINEMATIC_POSITION") for s in retry)   # Z still homed
     assert retry.index("G91\nG1 Z5 F300\nG90") < retry.index("G28 X Y")   # lifts again first
+    assert not any("G1 E-" in s for s in retry)     # commit gives one retract back, not two
     # Klipper restarted after that lift: the nozzle is where it was lifted to, 10.8.
     plr.printer.homed = ""
     before = len(sent(helix))
     run(plr.handle_prepare(Req(plan_id=plan_id)))
     retry = sent(helix)[before:]
-    assert "SET_KINEMATIC_POSITION Z=10.8 SET_HOMED=Z" in retry
+    assert "SET_KINEMATIC_POSITION Z=%s SET_HOMED=Z" % (10.8 - lost_mesh) in retry
     assert not any("G1 Z5 F300" in s for s in retry)
+    # Homed by hand after a restart: a true Z, which the lost mesh still lowers.
+    plr.on_klippy_gone()
+    plr.klippy_ready, plr.firmware_prompt = True, False
+    plr.printer.homed, plr.printer.z = "xyz", 50.0
+    run(plr.handle_prepare(Req(plan_id=plan_id)))
+    assert plr.printer.z == pytest.approx(55.0 - lost_mesh)
 
 
 @pytest.mark.parametrize("lift, expected", [(0, 5.0), (-3, 5.0), (0.5, 2.0), (8, 8.0)])
@@ -2810,26 +2913,23 @@ def test_part_top_skips_the_next_layers_z():
     assert helix_plr._part_top_z(scan, point) == pytest.approx(0.4)
 
 
-def test_tier1_without_any_extrusion_before_the_point_is_refused(plr, helix, resume):
-    run(helix.database.insert_item("helix-screen", "plr_profile", {"tier": 1}))
-    import helix_plr as module
-    real = module._part_top_z
-    module._part_top_z = lambda scan, point: None
-    try:
-        with pytest.raises(Exception, match="plr_scan_failed: no_part_top"):
-            run(plr.handle_plan(Req()))
-    finally:
-        module._part_top_z = real
+def test_tier1_without_a_known_top_to_jog_onto_is_refused(plr, helix, resume):
+    tier1(plr, helix)
+    edit_snapshot(plr, live_pos=[150.0, 150.0, 0.8, 990.0])     # on no line of the file
+    with pytest.raises(Exception, match="plr_scan_failed: no_touch_point"):
+        run(plr.handle_plan(Req()))
 
 
 def test_the_purge_line_runs_inside_the_bed_not_the_travel(plr, resume):
+    plr.printer.settings = {"stepper_x": {"position_endstop": 212.0},
+                            "stepper_y": {"position_endstop": 0.0}}
     run(plr.handle_plan(Req()))
     x0, y0, x1, y1 = plr._plan.purge_xy
     assert (x0, y0) == (15.0, 205.0)     # back edge: mesh_max 210 - margin, not the axis 220
-    assert plr._plan.park_xy == (220.0, 220.0)
+    assert plr._plan.park_xy == (207.0, 5.0)     # clear of both endstops: they may be the frame
 
 
-def test_qidi_refuses_a_landing_below_the_plastic(plr, helix, qidi_resume):
+def test_qidi_refuses_a_landing_below_the_plastic(plr, helix, qidi_resume, monkeypatch):
     record = plr.store.load()
     record["gcode_offset"] = [0.0, 0.0, -0.1, 0.0]
     plr.store.write(fit_record(record)[0])
@@ -2838,6 +2938,12 @@ def test_qidi_refuses_a_landing_below_the_plastic(plr, helix, qidi_resume):
     record["gcode_offset"] = [0.0, 0.0, -0.04, 0.0]
     plr.store.write(fit_record(record)[0])
     assert run(plr.handle_plan(Req()))["method"] == "measured"
+    # Nor beside a finished object QIDI's own travel could hit.
+    monkeypatch.setattr(helix_plr.helix_plr_scan, "find_tallest",
+                        lambda f, point, *a: point._replace(tallest=20.0))
+    plr.store.write(fit_record(record)[0])
+    with pytest.raises(Exception, match="finished_object_taller"):
+        run(plr.handle_plan(Req()))
 
 
 def test_qidi_landing_counts_the_mesh(plr, helix, qidi_resume):
@@ -3046,6 +3152,40 @@ def test_reprepare_after_a_tier1_jog(plr, helix, resume, restarted):
     assert again.index("G91\nG1 Z5 F300\nG90") < again.index("G28 X Y")
 
 
+@pytest.mark.parametrize("tier, purge, tall, refused", [
+    (2, "", 20.0, None), (1, "", 20.0, None), (1, "G1 Z1\nG1 X0 Y0", 20.0, None),
+    (1, "", 248.5, "finished_object_taller"),                 # no room to pass over it
+    # No tower, but the part itself is 10.8 mm high: no purge down beside it either.
+    (2, "", None, None), (1, "G1 Z1\nG1 X0 Y0", None, None),
+])
+def test_the_head_clears_what_is_already_printed(plr, helix, tier, purge, tall, refused):
+    """Objects printed one at a time: a tower stands beside the cut."""
+    if tall is None:
+        z, data = 10.8, straight_layers().replace(b"G1 Z0.", b"G1 Z10.")
+    else:
+        z = 0.8
+        data = b"M83\nG1 X150 Y150 Z%.1f F6000\nG1 X160 E.5\n" % tall + straight_layers()
+    power_cut_in_layer_4(plr, helix, data)
+    record = plr.store.load()
+    edit_snapshot(plr, **{k: record[k][:2] + [z] + record[k][3:] for k in ("live_pos", "toolhead_pos")})
+    if tier == 1:
+        run(helix.database.insert_item("helix-screen", "plr_profile",
+                                       {"tier": 1, "purge_gcode": purge}))
+    if refused:
+        with pytest.raises(Exception, match=refused):
+            run(plr.handle_plan(Req()))
+        return
+    plan_id = run(plr.handle_plan(Req()))["plan_id"]
+    run(plr.handle_prepare(Req(plan_id=plan_id)))
+    if tier == 1:
+        assert plr.printer.z == pytest.approx(z + 5.0)    # the jog starts just above the part
+        plr.printer.z = z
+    run(plr.handle_commit(Req(plan_id=plan_id, z_reference="trusted" if tier == 2 else "part_top",
+                              confirmations=dict.fromkeys(plr._plan.requires, True))))
+    assert min(plr.printer.travels) >= (tall or z) + 5.0 - 1e-6
+    assert plr.printer.z == pytest.approx(z)
+
+
 def test_reprepare_after_a_failed_commit_and_a_restart_is_refused(plr, helix, resume):
     plan_id = run(plr.handle_plan(Req()))["plan_id"]
     run(plr.handle_prepare(Req(plan_id=plan_id)))
@@ -3136,23 +3276,6 @@ def test_xy_homing_needs_set_homed_where_it_is_not_plain_g28(plr, helix, resume,
     else:
         run(plr.handle_prepare(Req(plan_id=plan_id)))
     assert (homes_with in sent(helix)) is (not refused)
-
-
-def test_tier1_with_nowhere_to_heat_is_refused(plr, helix, resume):
-    tier1(plr, helix)
-    record = plr.store.load()
-    record["objects"] = []
-    plr.store.write(fit_record(record)[0])
-
-    async def no_park(objects):
-        out = await plr.printer.query(objects)
-        if "configfile" in out:
-            out["configfile"]["settings"].pop("stepper_x")
-        return out
-
-    helix.klippy_apis.query_objects.side_effect = no_park
-    with pytest.raises(Exception, match="plr_scan_failed: no_purge_location"):
-        run(plr.handle_plan(Req()))
 
 
 # --------------------------------------------------------------------------

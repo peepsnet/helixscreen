@@ -200,6 +200,11 @@ class FilamentPanel : public PanelBase {
 
     void on_activate() override;
 
+    /// The Load, Unload or Purge button's own path (@p slot names which), for the
+    /// panel itself (no @p host) or for another screen that asks: @p host is that
+    /// screen, and @p still_allowed is asked before the macro is sent.
+    void run_for_host(StandardMacroSlot slot, lv_obj_t* host, std::function<bool()> still_allowed);
+
     /// On ultrawide the AMS panel can fill the side band beside the content.
     [[nodiscard]] bool uses_full_content_width() const override {
         return side_band_.uses_full_width();
@@ -557,6 +562,8 @@ class FilamentPanel : public PanelBase {
     /// This load takes the macro tier on an unhomed toolhead, so execute_load()
     /// homes right before the macro is sent, after any preheat. Consumed there.
     bool home_before_load_macro_ = false;
+    lv_obj_t* op_host_ = nullptr;
+    std::function<bool()> op_still_allowed_;
 
     lv_subject_t* op_state_subject(FilamentOp op);
     void set_op_state(FilamentOp op, int state); ///< main-thread: set state subject
@@ -571,9 +578,6 @@ class FilamentPanel : public PanelBase {
     /// Whether the purge started before its preamble is still the op on screen.
     [[nodiscard]] bool purge_still_running() const;
     void handle_operation_timeout(); ///< main-thread: toast + tear down the stalled op
-    /// main-thread: the backend reported the firmware answered the op without
-    /// starting it (AmsState's ams_operation_ignored ticked).
-    void handle_backend_not_started();
 
     // Extrude length state
     int extrude_length_index_ = 1; ///< length button chosen; its length is a setting
@@ -729,8 +733,7 @@ class FilamentPanel : public PanelBase {
     ObserverGuard ams_type_observer_;       ///< Adjusts temp card size when AMS hidden
     ObserverGuard chamber_temp_observer_;   ///< Chamber temperature observer
     ObserverGuard chamber_target_observer_; ///< Chamber target temperature observer
-    ObserverGuard ams_action_observer_;  ///< Ends operation guard when AMS action returns to idle
-    ObserverGuard ams_ignored_observer_; ///< Fails a backend op the firmware never started
+    ObserverGuard ams_action_observer_; ///< Ends operation guard when AMS action returns to idle
     ObserverGuard
         orientation_observer_; ///< Rebinds widgets after the portrait/landscape <if> rebuild
     ObserverGuard breakpoint_observer_; ///< Rebinds widgets after the ui_breakpoint <if> rebuilds

@@ -15,7 +15,6 @@
 #include "moonraker_spoolman_api.h"
 #include "spoolman_types.h"
 
-#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -220,6 +219,27 @@ TEST_CASE("a record another producer writes is never overwritten",
     store.clear_async(0, [&](bool success, std::string) { ok = success; });
     CHECK_FALSE(ok);
     CHECK(printer.client.mock_db_get("lane_data", "lane1") == theirs);
+}
+
+// A tag reader writes lane<n+1> on a tool changer too. Written as T<n> beside it, an edit would
+// outrank every later scan, and a clear would bring the old spool back.
+TEST_CASE("a save or clear goes to the key the slot's record was read under",
+          "[filament_slot_override][writer_rule]") {
+    MockPrinter printer;
+    // The reader's tag id stays with its spool.
+    const int was = GENERATE(42, 7, 0);
+    printer.client.mock_db_set("lane_data", "lane4",
+                               {{"lane", "3"}, {"spool_id", was}, {"reader_uid", "04A1"}});
+    FilamentSlotOverrideStore store(&printer.api, "tc", LaneKeyStyle::Tool);
+    store.adopt_read(read_back(store));
+
+    const auto cause = GENERATE(helix::ams::WriteCause::User, helix::ams::WriteCause::Reading);
+    store.save_async(3, polymaker_pla(), nullptr, cause);
+    CHECK(printer.client.mock_db_get("lane_data", "lane4").value("spool_id", 0) == 42);
+    CHECK(printer.client.mock_db_get("lane_data", "lane4").contains("reader_uid") == (was == 42));
+    CHECK(printer.client.mock_db_get("lane_data", "T3").is_null());
+    store.clear_async(3, nullptr, cause);
+    CHECK(read_back(store).empty());
 }
 
 TEST_CASE("a save or clear the store refuses names its slot to the owner",

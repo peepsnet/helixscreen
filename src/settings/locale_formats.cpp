@@ -32,7 +32,7 @@ static const std::unordered_map<std::string, const char*> k_locale_map = {
     {"en", "en_US.UTF-8"}, {"de", "de_DE.UTF-8"}, {"fr", "fr_FR.UTF-8"}, {"es", "es_ES.UTF-8"},
     {"ru", "ru_RU.UTF-8"}, {"pt", "pt_BR.UTF-8"}, {"it", "it_IT.UTF-8"}, {"zh", "zh_CN.UTF-8"},
     {"ja", "ja_JP.UTF-8"}, {"ko", "ko_KR.UTF-8"}, {"pl", "pl_PL.UTF-8"}, {"tr", "tr_TR.UTF-8"},
-    {"nl", "nl_NL.UTF-8"},
+    {"nl", "nl_NL.UTF-8"}, {"uk", "uk_UA.UTF-8"}, {"sv", "sv_SE.UTF-8"},
 };
 
 // Fallback translation tables
@@ -52,6 +52,8 @@ static const std::unordered_map<std::string, std::array<const char*, 7>> k_day_a
     {"zh", {{u8"日", u8"一", u8"二", u8"三", u8"四", u8"五", u8"六"}}},
     {"ja", {{u8"日", u8"月", u8"火", u8"水", u8"木", u8"金", u8"土"}}},
     {"ko", {{u8"일", u8"월", u8"화", u8"수", u8"목", u8"금", u8"토"}}},
+    {"uk", {{u8"нд", u8"пн", u8"вт", u8"ср", u8"чт", u8"пт", u8"сб"}}},
+    {"sv", {{u8"sön", u8"mån", "tis", "ons", "tors", "fre", u8"lör"}}},
 };
 
 // AM/PM markers and which side of the time they sit on. A language missing here uses English.
@@ -100,10 +102,16 @@ static const std::unordered_map<std::string, std::array<const char*, 12>> k_mont
     {"ko",
      {{u8"1월", u8"2월", u8"3월", u8"4월", u8"5월", u8"6월", u8"7월", u8"8월", u8"9월", u8"10월",
        u8"11월", u8"12월"}}},
+    {"uk",
+     {{u8"січ.", u8"лют.", u8"бер.", u8"квіт.", u8"трав.", u8"черв.", u8"лип.", u8"серп.", u8"вер.",
+       u8"жовт.", u8"лист.", u8"груд."}}},
+    {"sv",
+     {{"jan.", "feb.", "mars", "apr.", "maj", "juni", "juli", "aug.", "sep.", "okt.", "nov.",
+       "dec."}}},
 };
 
-// Full month names indexed by tm_mon, in the form a long date uses (Russian and Polish take
-// the genitive). Chinese, Japanese and Korean long dates are numeric and need none.
+// Full month names indexed by tm_mon, in the form a long date uses (Russian, Polish and Ukrainian
+// take the genitive). Chinese, Japanese and Korean long dates are numeric and need none.
 static const std::unordered_map<std::string, std::array<const char*, 12>> k_month_full = {
     {"en",
      {{"January", "February", "March", "April", "May", "June", "July", "August", "September",
@@ -135,6 +143,12 @@ static const std::unordered_map<std::string, std::array<const char*, 12>> k_mont
     {"ru",
      {{u8"января", u8"февраля", u8"марта", u8"апреля", u8"мая", u8"июня", u8"июля", u8"августа",
        u8"сентября", u8"октября", u8"ноября", u8"декабря"}}},
+    {"uk",
+     {{u8"січня", u8"лютого", u8"березня", u8"квітня", u8"травня", u8"червня", u8"липня",
+       u8"серпня", u8"вересня", u8"жовтня", u8"листопада", u8"грудня"}}},
+    {"sv",
+     {{"januari", "februari", "mars", "april", "maj", "juni", "juli", "augusti", "september",
+       "oktober", "november", "december"}}},
 };
 
 // Full weekday names indexed by tm_wday (0 = Sunday)
@@ -159,6 +173,9 @@ static const std::unordered_map<std::string, std::array<const char*, 7>> k_day_f
     {"zh", {{u8"星期日", u8"星期一", u8"星期二", u8"星期三", u8"星期四", u8"星期五", u8"星期六"}}},
     {"ja", {{u8"日曜日", u8"月曜日", u8"火曜日", u8"水曜日", u8"木曜日", u8"金曜日", u8"土曜日"}}},
     {"ko", {{u8"일요일", u8"월요일", u8"화요일", u8"수요일", u8"목요일", u8"금요일", u8"토요일"}}},
+    {"uk",
+     {{u8"неділя", u8"понеділок", u8"вівторок", u8"середа", u8"четвер", u8"п’ятниця", u8"субота"}}},
+    {"sv", {{u8"söndag", u8"måndag", "tisdag", "onsdag", "torsdag", "fredag", u8"lördag"}}},
 };
 
 // Format pattern groups

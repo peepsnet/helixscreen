@@ -13,12 +13,12 @@
 #include "json_fwd.h"
 #include "test_helpers/seeded_override.h"
 
-#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace helix {
 
@@ -30,13 +30,6 @@ namespace helix {
 // any member's access level in production code just to let a test reach it.
 class CfsTestAccess {
   public:
-    // dispatch_action_script is private; the homing/unwind cases drive it
-    // directly because the branch under test is its failure disposition, not
-    // the operation that chose the script.
-    static AmsError dispatch_action_script(helix::printer::AmsBackendCfs& b, std::string gcode) {
-        return b.dispatch_action_script(std::move(gcode));
-    }
-
     /// Runs only the startup store load: a null client skips the initial query.
     static void start_load(helix::printer::AmsBackendCfs& b) {
         b.on_started();
@@ -86,6 +79,16 @@ class CfsTestAccess {
         return true;
     }
     /// Put a lane pressure advance K on the live slot (global index).
+    static bool seed_live_color_name_and_weight(helix::printer::AmsBackendCfs& b, int slot_index,
+                                                const char* color_name, float total_g) {
+        std::lock_guard<std::mutex> lock(b.mutex_);
+        SlotInfo* slot = b.system_info_.get_slot_global(slot_index);
+        if (!slot)
+            return false;
+        slot->color_name = color_name;
+        slot->total_weight_g = total_g;
+        return true;
+    }
     static bool seed_live_pressure_advance(helix::printer::AmsBackendCfs& b, int slot_index,
                                            float k) {
         std::lock_guard<std::mutex> lock(b.mutex_);
@@ -178,23 +181,6 @@ class CfsTestAccess {
         }
     }
 
-    /// Call the REAL dispatch_action_script implementation directly. The
-    /// caller does not subclass AmsBackendCfs to reach this -- the virtual
-    /// stays private, and this friend shim is the one sanctioned way in.
-    static AmsError call_dispatch_action_script(helix::printer::AmsBackendCfs& b,
-                                                std::string gcode) {
-        return b.dispatch_action_script(std::move(gcode));
-    }
-
-    /// Put the backend in the state dispatch leaves it in: action set, phase
-    /// tracker armed with the latched intent. Mirrors do_load_filament /
-    /// do_unload_filament without needing a live Moonraker.
-    static void force_phase_intent(helix::printer::AmsBackendCfs& b, AmsAction op) {
-        std::lock_guard<std::mutex> lock(b.mutex_);
-        b.system_info_.action = op;
-        b.begin_phase_tracking();
-    }
-
     /// The print lifecycle as the backend's observer reports it.
     static void set_print_lifecycle(helix::printer::AmsBackendCfs& b, PrintState now) {
         b.on_print_lifecycle_changed(now);
@@ -205,19 +191,6 @@ class CfsTestAccess {
         b.on_klipper_restarted();
     }
 
-    static bool phase_active(const helix::printer::AmsBackendCfs& b) {
-        std::lock_guard<std::mutex> lock(b.mutex_);
-        return b.phase_tracker_.active;
-    }
-
-    /// Read back the bypass flag do_unload_filament latched on the phase
-    /// tracker. The verdict for a bypass unload hangs off this, and nothing on
-    /// the public surface reports which script actually went out.
-    static bool phase_bypass_unload(const helix::printer::AmsBackendCfs& b) {
-        std::lock_guard<std::mutex> lock(b.mutex_);
-        return b.phase_tracker_.bypass_unload;
-    }
-
     /// Seed the toolhead filament switch. `seen` distinguishes "the sensor has
     /// published a real boolean" from "we have only the default", which is the
     /// difference between a verdict and Unverifiable.
@@ -226,18 +199,6 @@ class CfsTestAccess {
         b.filament_sensor_seen_ = seen;
         b.last_filament_detected_ = detected;
         b.system_info_.filament_loaded = detected;
-    }
-
-    /// Run the real completion path (the gcode-script success callback body),
-    /// including phase verification.
-    static void complete_action(helix::printer::AmsBackendCfs& b) {
-        b.finish_action();
-    }
-
-    /// Run the real failure path of the action script (the gcode-script error
-    /// callback body, without its unwind sends).
-    static void fail_action(helix::printer::AmsBackendCfs& b, const MoonrakerError& err) {
-        b.abort_action_state(err);
     }
 
     static void call_on_started(helix::printer::AmsBackendCfs& b) {
@@ -261,5 +222,53 @@ class CfsTestAccess {
     static void expire_unit_settle(helix::printer::AmsBackendCfs& b) {
         b.finish_unit_settle();
     }
+};
+
+/// A CFS whose filament scripts reach nothing: `dispatched` records them, and each runs until the
+/// test ends it. Every other command lands in `captured`.
+class HeldScriptCfs : public helix::printer::AmsBackendCfs {
+  public:
+    using AmsBackendCfs::AmsBackendCfs;
+    using AmsBackendCfs::execute_gcode;
+
+    AmsError execute_gcode(const std::string& gcode) override {
+        captured.push_back(gcode);
+        return AmsErrorHelper::success();
+    }
+    AmsError execute_gcode(const std::string& gcode, SharedCallback<void()>,
+                           SharedCallback<void(const MoonrakerError&)>, bool /*silent*/) override {
+        captured.push_back(gcode);
+        return AmsErrorHelper::success();
+    }
+
+    /// Klipper has run all of the script.
+    void end_script() {
+        std::exchange(script_ran_, nullptr)();
+    }
+    /// The script's answer is @p err.
+    void fail_script(const MoonrakerError& err) {
+        std::exchange(script_failed_, nullptr)(err);
+    }
+
+    std::vector<std::string> dispatched;
+    std::vector<std::string> captured;
+
+  protected:
+    AmsError send_job(const JobPlan& plan, SharedCallback<void()> ran,
+                      SharedCallback<void(const MoonrakerError&)> failed,
+                      SharedCallback<void(const MoonrakerError&)> not_sent,
+                      SharedCallback<bool()> still_wanted) override {
+        if (plan.action == AmsAction::IDLE) {
+            return AmsBackendCfs::send_job(plan, ran, failed, not_sent, still_wanted);
+        }
+        dispatched.push_back(plan.gcode);
+        script_ran_ = std::move(ran);
+        script_failed_ = std::move(failed);
+        return AmsErrorHelper::success();
+    }
+
+  private:
+    SharedCallback<void()> script_ran_;
+    SharedCallback<void(const MoonrakerError&)> script_failed_;
 };
 } // namespace helix

@@ -1061,6 +1061,9 @@ json MoonrakerClientMock::Impl::pa_latch_pin_status(const std::string& object) c
 }
 
 std::string MoonrakerClientMock::Impl::toolhead_extruder() const {
+    if (is_mock_m1d()) {
+        return m1d_on_right_.load() ? "flexible_extruder" : "extruder";
+    }
     const int tool =
         printer_type_ == PrinterType::FLASHFORGE_CREATOR5_ZMOD ? zmod_active_tool_.load() : 0;
     return tool <= 0 ? "extruder" : "extruder" + std::to_string(tool);
@@ -1681,7 +1684,7 @@ RequestId MoonrakerClientMock::Impl::send_jsonrpc_body(
     // Fixtures that never simulate a link keep getting answers.
     if (sim_link_down_) {
         if (error_cb) {
-            error_cb(MoonrakerError::connection_lost(method));
+            error_cb(MoonrakerError::connection_lost_unsent(method));
         }
         return kInvalidRequestId;
     }
@@ -2881,7 +2884,7 @@ void MoonrakerClientMock::Impl::dispatch_historical_temperatures() {
     // Cooling phase = remaining samples (~70s, cools extruder ~20°C to ~40°C)
 
     // Copy callbacks to avoid holding lock during dispatch
-    std::vector<helix::SharedCallback<void(const json&)>> callbacks_copy;
+    std::vector<helix::SharedCallback<void(const NotificationPtr&)>> callbacks_copy;
     {
         std::lock_guard<std::mutex> lock(callbacks_mutex_);
         callbacks_copy.reserve(notify_callbacks_.size());
@@ -2998,9 +3001,10 @@ void MoonrakerClientMock::Impl::dispatch_historical_temperatures() {
         json notification = {{"method", "notify_status_update"},
                              {"params", json::array({status_obj, timestamp_sec})}};
 
+        const auto frame = std::make_shared<const json>(std::move(notification));
         for (const auto& cb : callbacks_copy) {
             if (cb) {
-                cb(notification);
+                cb(frame);
             }
         }
     }
@@ -3942,11 +3946,13 @@ void MoonrakerClientMock::Impl::dispatch_shaper_calibrate_response(char axis) {
         {"ei", 56.2f, 0.7f, 0.120f, 4600},       {"2hump_ei", 71.8f, 0.0f, 0.076f, 8800},
         {"3hump_ei", 89.6f, 0.0f, 0.076f, 8800},
     };
+    // Snapmaker's fork appends the fit's score (u1-klipper, klippy/extras/shaper_calibrate.py).
+    const char* fit_tail = printer_type_ == PrinterType::SNAPMAKER_U1 ? ", score = 0.012345" : "";
     for (const auto& sh : shapers) {
         snprintf(buf, sizeof(buf),
                  "Fitted shaper '%s' frequency = %.1f Hz (vibrations = %.1f%%, "
-                 "smoothing ~= %.3f)",
-                 sh.type, sh.freq, sh.vibrations, sh.smoothing);
+                 "smoothing ~= %.3f%s)",
+                 sh.type, sh.freq, sh.vibrations, sh.smoothing, fit_tail);
         lines.emplace_back(buf);
         snprintf(buf, sizeof(buf),
                  "To avoid too much smoothing with '%s' (scv: 25), suggested max_accel "

@@ -6,7 +6,6 @@
 #include "../lvgl_test_fixture.h"
 #include "../test_helpers/ad5x_ifs_test_fixtures.h"
 #include "../test_helpers/mock_printer.h"
-#include "../test_helpers/unique_temp_dir.h"
 #include "../test_helpers/update_queue_test_access.h"
 #include "../ui_test_utils.h"
 #include "ams_backend_ad5x_ifs.h"
@@ -15,7 +14,6 @@
 #include "ams_types.h"
 #include "app_globals.h"
 #include "core/http_executor.h"
-#include "filament_database.h"
 #include "filament_slot_override.h"
 #include "filament_slot_override_store.h"
 #include "filament_variants.h"
@@ -36,7 +34,6 @@
 #include <optional>
 #include <string>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
 #include "../catch_amalgamated.hpp"
@@ -293,13 +290,9 @@ TEST_CASE("clearing an AD5X port takes the linked spool's brand off it",
     // The clear the context menu performs: ui_ams_detail blanks the identity
     // fields, drops the Spoolman handles, and commits that as a user edit.
     //
-    // apply_user_edit() paints the lane onto the port while it runs, and at
-    // that moment the lane still carries the record for the spool being
-    // unlinked - commit_user_edit() drops it only once apply_user_edit() has
-    // returned. Without settle_port_locked() holding the caller's identity
-    // across that paint, the outgoing spool's brand lands back on a port the
-    // user just cleared, and no later paint can retire it: nothing states a
-    // brand any more, and apply_resolved() leaves an unobserved field standing.
+    // While the edit is applied the lane still carries the record of the spool being
+    // unlinked. A paint from it would bring that brand back, and no later one could
+    // retire it: nothing states a brand any more.
     Ad5xIfsTmpCacheDir tmp("clear_takes_the_brand");
     MockPrinter mock_printer;
     auto& api = mock_printer.api;
@@ -327,18 +320,7 @@ TEST_CASE("clearing an AD5X port takes the linked spool's brand off it",
     // shape of the record this leaves behind: declares_color() is what
     // classify_declaration() keys on, so a clear that left a declarable colour
     // standing would file the user's word where a real one files a memory.
-    SlotInfo cleared = linked;
-    cleared.material.clear();
-    cleared.color_rgb = kAmsDefaultSlotColor;
-    cleared.color_name.clear();
-    cleared.multi_color_hexes.clear();
-    cleared.brand.clear();
-    cleared.catalog_id.clear();
-    cleared.product_name.clear();
-    cleared.clear_spoolman_link();
-    cleared.remaining_weight_g = -1;
-    cleared.total_weight_g = -1;
-    helix::test::edit_slot_as_user(backend, 0, cleared);
+    helix::test::edit_slot_as_user(backend, 0, helix::test::funnel_cleared_copy(linked));
 
     // The brand is the assertion this test exists for: nothing states one any
     // more, and apply_resolved() cannot retire a field no source observes, so
@@ -476,10 +458,11 @@ TEST_CASE_METHOD(Ad5xRunoutFixture, "AD5X IFS gives up a Z-Mod change that never
     REQUIRE_FALSE(Ad5xIfsTestAccess::evaluate_runout(backend));
     REQUIRE(backend.get_system_info().is_busy());
 
-    // Past the swap budget the action goes back to IDLE, not ERROR.
-    Ad5xIfsTestAccess::set_action_age(backend, std::chrono::seconds(181));
-    Ad5xIfsTestAccess::run_action_timeout(backend);
-    CHECK(backend.get_current_action() == AmsAction::IDLE);
+    // A slow swap is no error, and an abandoned one goes back to IDLE.
+    Ad5xIfsTestAccess::age_reported(backend, std::chrono::seconds(170));
+    CHECK(backend.get_system_info().action == AmsAction::SELECTING);
+    Ad5xIfsTestAccess::age_reported(backend, std::chrono::seconds(181));
+    CHECK(backend.get_system_info().action == AmsAction::IDLE);
     CHECK_FALSE(backend.get_system_info().is_busy());
     CHECK(backend.can_cancel_operation());
 
@@ -510,8 +493,7 @@ TEST_CASE_METHOD(Ad5xRunoutFixture, "AD5X IFS gives up a Z-Mod change when the j
     REQUIRE(backend.get_current_action() == AmsAction::SELECTING);
 
     set_print_state(helix::PrintJobState::CANCELLED);
-    Ad5xIfsTestAccess::run_action_timeout(backend);
-    CHECK(backend.get_current_action() == AmsAction::IDLE);
+    CHECK(backend.get_system_info().action == AmsAction::IDLE);
 }
 
 // Purge over the bin: zMod's stock _G28 + _GOTO_TRASH ahead of a purge
@@ -665,8 +647,9 @@ TEST_CASE("AD5X IFS lane truth: an edit's colour and type go to the firmware, th
     edit.material = "PETG";
     edit.color_rgb = 0x00FF00;
     edit.remaining_weight_g = 500.0f;
-    edit.nozzle_temp_min = 240;
-    edit.bed_temp = 70;
+    // Not PETG's own numbers, which stay unsaid.
+    edit.nozzle_temp_min = 243;
+    edit.bed_temp = 72;
     helix::test::edit_slot_as_user(h.backend, 0, edit);
 
     const nlohmann::json written = h.file();
@@ -680,12 +663,13 @@ TEST_CASE("AD5X IFS lane truth: an edit's colour and type go to the firmware, th
     CHECK(rec["vendor_name"] == "Polymaker");
     CHECK(rec["color"].is_null());
     CHECK(rec["material"].is_null());
-    CHECK(rec["nozzle_temp"] == 240);
-    CHECK(rec["bed_temp"] == 70);
+    CHECK(rec["nozzle_temp"] == 243);
+    CHECK(rec["bed_temp"] == 72);
 
     // Until the firmware echoes it, the lane shows the edit.
     CHECK(h.pending());
     CHECK(h.backend.get_slot_info(0).color_rgb == 0x00FF00u);
+    CHECK(h.backend.get_slot_info(0).nozzle_print_temp() == 243);
 
     h.firmware("#00FF00", "PETG");
     IfsLaneTruth::drain();
@@ -698,6 +682,14 @@ TEST_CASE("AD5X IFS lane truth: an edit's colour and type go to the firmware, th
     CHECK(shown.color_rgb == 0x00FF00u);
     CHECK(shown.material == "PETG");
     CHECK(shown.brand == "Polymaker");
+    CHECK(shown.nozzle_print_temp() == 243);
+    CHECK(shown.bed_temp == 72);
+
+    // Another type set on the printer's screen: PETG's temperatures go.
+    h.firmware("#00FF00", "PLA");
+    IfsLaneTruth::drain();
+    CHECK(h.backend.get_slot_info(0).nozzle_print_temp() == 0);
+    CHECK(h.record()["nozzle_temp"] != 243);
 }
 
 TEST_CASE("AD5X IFS lane truth: a refused firmware write leaves the record without the colour",
@@ -709,6 +701,7 @@ TEST_CASE("AD5X IFS lane truth: a refused firmware write leaves the record witho
     SlotInfo edit = h.backend.get_slot_info(0);
     edit.material = "PETG";
     edit.color_rgb = 0x00FF00;
+    edit.brand = "Polymaker";
     helix::test::edit_slot_as_user(h.backend, 0, edit);
 
     CHECK_FALSE(h.pending());
@@ -716,10 +709,12 @@ TEST_CASE("AD5X IFS lane truth: a refused firmware write leaves the record witho
     if (rec.is_object()) {
         CHECK(rec["color"].is_null());
         CHECK(rec["material"].is_null());
+        CHECK(rec.value("vendor_name", nlohmann::json()).is_null());
     }
     const SlotInfo shown = h.backend.get_slot_info(0);
     CHECK(shown.color_rgb == 0xFF0000u);
     CHECK(shown.material == "PLA");
+    CHECK(shown.brand.empty());
 }
 
 TEST_CASE("AD5X IFS lane truth: a CHANGE_ZCOLOR from the LCD beats the record",

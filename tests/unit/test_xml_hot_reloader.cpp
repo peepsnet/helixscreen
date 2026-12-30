@@ -8,7 +8,6 @@
 #include "../test_fixtures.h"
 #include "../test_helpers/navigation_manager_test_access.h"
 #include "core/data_root_resolver.h"
-#include "core/static_subject_registry.h"
 #include "core/subject.h"
 #include "core/update_queue.h"
 #include "helix-xml/src/xml/lv_xml.h"
@@ -18,11 +17,11 @@
 #include "xml_registration.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -142,9 +141,12 @@ class HotReloadFixture {
     /// Write `content` with a later mtime than the file had.
     void rewrite(const std::string& rel,
                  const std::string& content = "<component><view/></component>") {
+        // Renamed into place with its final time: a poll must never see the write and the
+        // time change as two edits.
         const auto before = fs::last_write_time(temp_dir_ / rel);
-        write(rel, content);
-        fs::last_write_time(temp_dir_ / rel, before + std::chrono::seconds(2));
+        write(rel + ".new", content);
+        fs::last_write_time(temp_dir_ / (rel + ".new"), before + std::chrono::seconds(2));
+        fs::rename(temp_dir_ / (rel + ".new"), temp_dir_ / rel);
     }
 
     /// Start a reloader that only scans when told to, recording what it reloads.
@@ -184,25 +186,19 @@ TEST_CASE_METHOD(HotReloadFixture, "the poll thread reloads the files that chang
     write("components/panel_b.xml");
     write("panel_c.xml");
 
-    std::mutex mtx;
+    // Written by the poll thread, read once stop() has joined it.
     std::vector<std::pair<std::string, std::string>> seen;
+    std::atomic<int> reloads{0};
     helix::XmlHotReloader hr;
     hr.set_reload_callback([&](const std::string& name, const std::string& path) {
-        std::lock_guard<std::mutex> lock(mtx);
         seen.emplace_back(name, path);
+        ++reloads;
     });
     hr.start({temp_dir_.string()}, 20);
     rewrite("panel_a.xml");
     rewrite("components/panel_b.xml");
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (std::chrono::steady_clock::now() < deadline) {
-        {
-            std::lock_guard<std::mutex> lock(mtx);
-            if (seen.size() >= 2) {
-                break;
-            }
-        }
+    for (int i = 0; i < 300 && reloads < 2; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     hr.stop();

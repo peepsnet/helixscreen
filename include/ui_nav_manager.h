@@ -164,6 +164,8 @@ class NavigationManager {
     /// Tell the active main panel and every open overlay that a printer fault's dialog
     /// came up over them (IPanelLifecycle::on_fault_raised()).
     void tell_views_fault_raised();
+    /// Tell the same views that a dialog opened (IPanelLifecycle::on_dialog_opened()).
+    void tell_views_dialog_opened();
 
     /// True when @p obj is an overlay backdrop this manager tracks.
     [[nodiscard]] bool is_overlay_backdrop(const lv_obj_t* obj) const {
@@ -610,6 +612,12 @@ class NavigationManager {
      */
     bool is_panel_in_stack(lv_obj_t* panel) const;
 
+    /// True while the app is taking every overlay down (a lost connection), so a
+    /// view being deactivated can tell that from the user leaving it.
+    bool is_sweeping() const {
+        return sweeping_;
+    }
+
     /// True from push_overlay(panel) until its queued push runs. A caller that
     /// guards against opening twice must ask this too: until then the panel is
     /// neither visible nor in the stack.
@@ -730,6 +738,7 @@ class NavigationManager {
     void toggle_printer_menu();
 
   private:
+    void tell_views(void (IPanelLifecycle::*notice)());
     // Private constructor/destructor for singleton
     NavigationManager() = default;
     ~NavigationManager(); // Defined in .cpp - sets g_nav_manager_destroyed flag
@@ -759,6 +768,7 @@ class NavigationManager {
 
     // Clear overlay stack (used during connection loss)
     void clear_overlay_stack();
+    bool sweeping_ = false;
 
     // Internal panel switch implementation (called via queue_update)
     void switch_to_panel_impl(int panel_id);

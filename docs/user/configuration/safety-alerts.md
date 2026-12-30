@@ -16,6 +16,8 @@ These are in the `safety` section.
 2. Cancel Escalation.
 3. Confirm before running macros.
 
+**Always show E-Stop** sits above E-Stop Confirmation.
+
 ![The motor and power confirmation rows](../../images/user/config-safety-power-confirmations.png)
 
 1. Confirm disabling motors.
@@ -24,11 +26,13 @@ These are in the `safety` section.
 
 | Key | Default | Values | What it does |
 |-----|---------|--------|--------------|
+| `estop_always_visible` | `false` | `true` or `false` | Keeps the E-Stop button up when nothing is printing. With `false` it shows only while a job runs. Added in 1.2. **Settings > Safety & Alerts > Always show E-Stop**. |
 | `estop_require_confirmation` | `true` | `true` or `false` | Asks for confirmation before an emergency stop. With `false` the E-Stop acts immediately. The default protects against accidental stops. **Settings > Safety & Alerts > E-Stop Confirmation**. |
 | `macro_require_confirmation` | `true` | `true` or `false` | Asks before running a macro from a button that has no confirmation of its own. **Confirm before running macros**. |
 | `cancel_escalation_enabled` | `false` | `true` or `false` | When on, a cancel that does not finish within the timeout escalates to an emergency stop (M112). When off, cancel waits as long as the printer needs to finish its cancel routine. Leave it off if your printer has a long cancel macro, for example a tool changer that must park its tools. **Cancel Escalation**. |
 | `cancel_escalation_timeout_seconds` | `30` | `15`, `30`, `60`, `120` | How long to wait after sending a cancel before escalating. It applies only while `cancel_escalation_enabled` is `true`. **Escalation Timeout**. Other values round up to the next of these four, and anything above 60 becomes 120. |
 | `tool_change_require_confirmation` | `true` | `true` or `false` | Asks before switching to another tool from the Home screen's tool switcher, from a toolhead on the filament system's screen, or from the Filament screen's tool list on printers where that list switches tools. With `false` those taps switch straight away. A tool change during a paused print always asks. **Settings > Printing > Confirm tool changes**, shown only on printers with more than one tool. |
+| `test_print_require_confirmation` | `true` | `true` or `false` | Says whose macros a test print (test cube, skew ring, pressure advance tower, first-layer test) follows, and asks before it starts. With `false` it starts straight away, unless the last print may still be on the bed. A printer's own entry can start it off until you change it. Added in 1.2. **Settings > Safety & Alerts > Confirm test prints**. |
 | `motors_off_require_confirmation` | `true` | `true` or `false` | Asks before Disable Motors releases the stepper motors. With `false` the motors are released straight away. While a print is running the motors stay on either way. **Settings > Safety & Alerts > Confirm disabling motors**. |
 | `power_require_confirmation` | `true` | `true` or `false` | Asks before the **Shutdown** and **Reboot** rows on the Advanced panel act. With `false` they act straight away on a screen that runs on the printer's own computer, or on the `power_target` of a screen on a different computer. The Home screen's power button, `power_target` set to ask, and any request made during a print still open the dialog. **Settings > Safety & Alerts > Confirm shutdown and reboot**. |
 | `power_target` | `0` | `0`, `1`, `2` | For a screen on a different computer from the printer: what the Advanced panel's **Shutdown** and **Reboot** rows act on. `0` asks every time, `1` is the printer, `2` is this screen. With `power_require_confirmation` off the rows act on the target straight away; with it on, the dialog opens with the target selected. **Settings > Safety & Alerts > Shutdown/reboot target**, shown only on a screen whose printer is another computer and that can power itself. On Android and the K-Touch `0` and `1` act on the printer straight away; a stored `2` opens the printer-only dialog. |

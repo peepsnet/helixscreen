@@ -5,19 +5,14 @@
 #include "../test_helpers/gcode_layer_renderer_test_access.h"
 #include "../test_helpers/streaming_test_sources.h"
 #include "gcode_crease_shading.h"
-#include "gcode_data_source.h"
 #include "gcode_layer_renderer.h"
 #include "gcode_streaming_controller.h"
-#include "gcode_viewer_watchdog.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <fstream>
 #include <memory>
 #include <optional>
-#include <string>
-#include <unistd.h>
 #include <vector>
 
 #include "../catch_amalgamated.hpp"
@@ -32,17 +27,17 @@ namespace {
 constexpr float kDz = 0.2f;
 constexpr float kDeg = 3.14159265f / 180.0f;
 
-Neighbour found(glm::vec2 offset, float dz = kDz) {
-    Neighbour n;
-    n.kind = Neighbour::Kind::Found;
+Neighbor found(glm::vec2 offset, float dz = kDz) {
+    Neighbor n;
+    n.kind = Neighbor::Kind::Found;
     n.offset = offset;
     n.dz = dz;
     return n;
 }
 
-Neighbour missing() {
-    Neighbour n;
-    n.kind = Neighbour::Kind::Missing;
+Neighbor missing() {
+    Neighbor n;
+    n.kind = Neighbor::Kind::Missing;
     n.dz = kDz;
     return n;
 }
@@ -66,13 +61,13 @@ std::vector<ToolpathSegment> square(float lo, float hi, float z,
 } // namespace
 
 TEST_CASE("crease: the neighbors above and below decide how dark a wall is", "[gcode][crease]") {
-    const Neighbour none; // no layer there at all
-    Neighbour unknown;
-    unknown.kind = Neighbour::Kind::Unknown;
+    const Neighbor none; // no layer there at all
+    Neighbor unknown;
+    unknown.kind = Neighbor::Kind::Unknown;
     const float right = 90.0f * kDeg;
     struct Row {
         const char* name;
-        Neighbour below, above;
+        Neighbor below, above;
         float bend_lo, bend_hi, bright_lo, bright_hi;
     };
     const float any = 4.0f;
@@ -190,11 +185,11 @@ TEST_CASE("crease: WallGrid finds the nearest wall point within the radius", "[g
     CHECK_FALSE(grid.nearest({2.5f, 0.0f}, hit));
 }
 
-TEST_CASE("crease: find_neighbour classifies each side", "[gcode][crease]") {
+TEST_CASE("crease: find_neighbor classifies each side", "[gcode][crease]") {
     WallGrid grid;
     grid.build(square(10.0f, 30.0f, 0.4f));
     const WallGrid empty_layer;
-    using K = Neighbour::Kind;
+    using K = Neighbor::Kind;
     struct Row {
         const WallGrid* grid;
         glm::vec2 point;
@@ -210,7 +205,7 @@ TEST_CASE("crease: find_neighbour classifies each side", "[gcode][crease]") {
     };
     for (const auto& r : rows) {
         CAPTURE(r.point.y);
-        const Neighbour n = find_neighbour(r.grid, r.point, 0.2f);
+        const Neighbor n = find_neighbor(r.grid, r.point, 0.2f);
         REQUIRE(n.kind == r.kind);
         if (r.kind == K::Found) {
             CHECK(n.offset.x == Approx(0.0f).margin(1e-5));
@@ -265,7 +260,7 @@ WallProbe probe_walls(Attach&& attach, int top, const std::vector<glm::vec3>& mi
         r.set_canvas_size(kCanvasPx, kCanvasPx);
         r.auto_fit();
         GCodeLayerRendererTestAccess::pin_layers_per_frame(r, 100);
-        // A layer may wait one frame for a streamed neighbour; a few batches
+        // A layer may wait one frame for a streamed neighbor; a few batches
         // always reach the top.
         int done = -1;
         for (int i = 0; i < 8 && done < top; ++i) {
@@ -340,7 +335,7 @@ TEST_CASE_METHOD(LVGLTestFixture, "crease: wall indexes live only while the cach
     r.set_canvas_size(kCanvasPx, kCanvasPx);
     r.auto_fit();
 
-    // A partial batch leaves the neighbours of its last layer indexed, and the
+    // A partial batch leaves the neighbors of its last layer indexed, and the
     // memory report counts them.
     GCodeLayerRendererTestAccess::pin_layers_per_frame(r, 100);
     GCodeLayerRendererTestAccess::freeze_batch_clock(r);
@@ -373,7 +368,7 @@ TEST_CASE_METHOD(LVGLTestFixture, "crease: wall indexes live only while the cach
     REQUIRE(r.memory_report().bytes_for("crease_grids") == 0);
 }
 
-TEST_CASE_METHOD(LVGLTestFixture, "crease: a neighbour that fails to stream in darkens nothing",
+TEST_CASE_METHOD(LVGLTestFixture, "crease: a neighbor that fails to stream in darkens nothing",
                  "[gcode][crease][layer_renderer][streaming]") {
     std::vector<size_t> starts;
     TempGCode file(make_tower_text(10, starts));
@@ -450,7 +445,7 @@ std::vector<ToolpathSegment> spiral(float scale, float z) {
 }
 
 /// Six dense layers, every other one wound 4% wider, so the step to each
-/// neighbour grows along the wall and the crease shade changes all along it:
+/// neighbor grows along the wall and the crease shade changes all along it:
 /// a cut that lost the walk's place would show.
 ParsedGCodeFile make_dense_tower() {
     ParsedGCodeFile gcode;

@@ -16,6 +16,7 @@
 #include "printer_discovery.h"
 #include "printer_hardware_validation_state.h"
 #include "printer_state.h"
+#include "wizard_config_paths.h"
 
 #include <algorithm>
 #include <string>
@@ -200,12 +201,15 @@ TEST_CASE_METHOD(ValidatorFixture,
     CHECK_FALSE(HardwareValidator().validate(nullptr, hw).has_critical());
 }
 
-TEST_CASE_METHOD(ValidatorFixture,
-                 "A filament system's own sensors are never new or reported missing",
-                 "[hardware][validator]") {
+TEST_CASE_METHOD(
+    ValidatorFixture,
+    "A filament system's own sensors and roleless temperature sensors are never missing",
+    "[hardware][validator]") {
     const std::vector<std::string> owned = {
         "filament_switch_sensor Ace2_1_hub_Hub", "filament_switch_sensor virtual_bypass",
         "filament_switch_sensor quiet_mode", "filament_switch_sensor extruder_tool_start"};
+    const std::string roleless = "temperature_sensor motor_X_MCU";
+    const std::string chamber = "temperature_sensor enclosure";
     const std::string gone = "filament_switch_sensor toolhead_sensor";
 
     inventory::Inventory seeded;
@@ -213,7 +217,10 @@ TEST_CASE_METHOD(ValidatorFixture,
         seeded.set(name, Stored::Acknowledged);
     }
     seeded.set(gone, Stored::Acknowledged);
+    seeded.set(roleless, Stored::Acknowledged);
+    seeded.set(chamber, Stored::Acknowledged);
     seeded.store(config);
+    config.set<std::string>(config.df() + helix::wizard::CHAMBER_SENSOR, chamber);
 
     // The AFC objects of an ACE 2 printer: <extruder>_tool_start is owned through the
     // AFC extruder, so the fixture needs one.
@@ -227,6 +234,8 @@ TEST_CASE_METHOD(ValidatorFixture,
         CHECK_FALSE(lists(result.expected_missing, name));
     }
     CHECK(lists(result.expected_missing, gone));
+    CHECK_FALSE(lists(result.expected_missing, roleless));
+    CHECK(lists(result.expected_missing, chamber));
 
     client.set_filament_sensors(
         {"filament_switch_sensor tool_start", "filament_switch_sensor tool_end"});
@@ -445,7 +454,6 @@ TEST_CASE_METHOD(ValidatorFixture, "A role picked on a missing holder takes it f
     ScopedFilamentPrinter scoped;
     const bool per_lane = GENERATE(true, false);
     CAPTURE(per_lane);
-    // Per lane, e3 held RUNOUT when it was last seen, as each live lane does.
     const std::vector<std::string> live =
         per_lane ? std::vector<std::string>{"filament_switch_sensor e0_filament",
                                             "filament_switch_sensor e1_filament",
@@ -469,6 +477,8 @@ TEST_CASE_METHOD(ValidatorFixture, "A role picked on a missing holder takes it f
         CHECK(role_of(name) == runout);
     }
     CHECK(missing_holds(gone, FilamentSensorRole::RUNOUT));
+    const auto verdict = HardwareValidator().validate(&config, client.hardware());
+    CHECK(verdict.missing_sensor_roles.empty() != per_lane); // only the same head covers it
 
     if (per_lane) {
         // Giving RUNOUT to a live lane keeps the other lane's missing holder.
@@ -477,7 +487,6 @@ TEST_CASE_METHOD(ValidatorFixture, "A role picked on a missing holder takes it f
         CHECK(role_of(live[1]) == runout);
     }
 
-    // None drops the missing holder and nothing else.
     fsm.set_role(gone, 0);
     CHECK(fsm.missing_role_holders().empty());
     CHECK(role_of(live[0]) == runout);
@@ -502,12 +511,13 @@ TEST_CASE_METHOD(ValidatorFixture, "A missing role on a filament system's own se
 TEST_CASE_METHOD(ValidatorFixture, "A CANVAS replaces the stock runout sensor, others do not",
                  "[hardware][validator][missing_role]") {
     ScopedFilamentPrinter scoped;
-    const std::string stock = "filament_switch_sensor filament_sensor";
+    const std::string stock = GENERATE("filament_switch_sensor filament_sensor",
+                                       "filament_motion_sensor filament_motion");
     seed_roles({{stock, "runout"}});
     // Reported before the CANVAS was fitted, or carried over by a settings migration.
     HardwareValidator::set_inventory_state(&config, stock, Stored::Seen);
     const bool canvas = GENERATE(true, false);
-    CAPTURE(canvas);
+    CAPTURE(stock, canvas);
     client.set_additional_objects({"AFC", canvas ? "AFC_canvas CANVAS" : "AFC_BoxTurtle Turtle_1"});
     discover_filament_sensors(client, {});
     REQUIRE(client.hardware().mmu_type() == AmsType::AFC);
@@ -595,19 +605,9 @@ TEST_CASE_METHOD(FreshRegisteredPrinterState, "a new hardware verdict repaints b
     CHECK(detail.count == 1);
 }
 
-// TDD tests for registry-driven role validation in HardwareValidator.
-//
-// Production flow: fan and heater roles are resolved+persisted to config (pre-heal)
-// by FanRoleConfig::from_config and the heater heal block in the discovery sequence,
-// BEFORE HardwareValidator::validate() runs. When a pre-heal fires, validate() sees
-// Tier 0 Resolved and stays silent. A role naming hardware the inventory has seen
-// and discovery no longer reports surfaces as expected_missing.
-//
-// Populate pattern: MoonrakerClientMock::set_fans/set_heaters + client.hardware()
-// Config pattern:   local Config with v3 format via setup_printer_data()
-
-// Local test fixture (separate name from helix::HardwareValidatorConfigFixture
-// in test_hardware_validator.cpp to avoid ODR collision)
+// Fan and heater roles are resolved and saved by the discovery sequence before validate()
+// runs, so a role healed there is silent here. One naming hardware the inventory has seen
+// and discovery no longer reports is missing.
 namespace helix {
 class RoleValidatorFixture {
   protected:

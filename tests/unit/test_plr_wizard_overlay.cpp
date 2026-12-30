@@ -8,6 +8,7 @@
 #include "ui_modal.h"
 #include "ui_nav_manager.h"
 #include "ui_plr_wizard_overlay.h"
+#include "ui_update_notify_modal.h"
 #include "ui_utils.h"
 
 #include "../../src/ui/print/ui_plr_prompt.h"
@@ -27,6 +28,7 @@
 #include "mock/moonraker_client_mock_impl.h"
 #include "moonraker_api_mock.h"
 #include "moonraker_client_mock.h"
+#include "notice.h"
 #include "plr_backend.h"
 #include "plr_offer_controller.h"
 #include "printer_motion_state.h"
@@ -35,7 +37,6 @@
 #include "printer_print_state.h"
 #include "printer_state.h"
 #include "standing_print_options.h"
-#include "system/usage_actions.h"
 #include "test_helpers/mock_client_subclass.h"
 
 #include <algorithm>
@@ -195,6 +196,12 @@ class PlrWizardFixture : public LVGLUITestFixture {
     std::array<lv_obj_t*, kUiPanelCount> panels_{};
 };
 
+std::string subject_text(const char* name) {
+    lv_subject_t* s = lv_xml_get_subject(nullptr, name);
+    REQUIRE(s != nullptr);
+    return lv_subject_get_string(s);
+}
+
 } // namespace
 
 TEST_CASE_METHOD(PlrWizardFixture, "PLR wizard: tier 2 resumes through prepare and commit",
@@ -281,10 +288,12 @@ TEST_CASE_METHOD(PlrWizardFixture, "PLR wizard: tier 1 resumes only after joggin
 
 TEST_CASE_METHOD(PlrWizardFixture, "PLR wizard: plan warnings ask for their confirmations",
                  "[plr][wizard_overlay]") {
-    helix::ScopedEnv warnings{"HELIX_MOCK_PLR_WARNINGS", "mesh_unavailable,cold_bed,layer_start"};
+    helix::ScopedEnv warnings{"HELIX_MOCK_PLR_WARNINGS",
+                              "mesh_unavailable,skew_unknown,cold_bed,layer_start"};
     open();
     REQUIRE(wizard_step() == PlrWizardStep::Checks);
     CHECK(subject("plr_need_no_mesh") == 1);
+    CHECK(subject("plr_need_skew") == 1);
     CHECK(subject("plr_need_cold_bed") == 1);
     CHECK(subject("plr_warn_layer_start") == 1);
     CHECK(subject("plr_need_next_layer") == 1);
@@ -296,8 +305,11 @@ TEST_CASE_METHOD(PlrWizardFixture, "PLR wizard: plan warnings ask for their conf
     set_subject("plr_ack_cold_bed", 1);
     tap_continue();
     CHECK(wizard_step() == PlrWizardStep::Checks);
-    CHECK(client.count(helix::kPlrPrepareRpc) == 0);
     set_subject("plr_ack_next_layer", 1);
+    tap_continue();
+    CHECK(wizard_step() == PlrWizardStep::Checks);
+    CHECK(client.count(helix::kPlrPrepareRpc) == 0);
+    set_subject("plr_ack_skew", 1);
     tap_continue();
     CHECK(wizard_step() == PlrWizardStep::Preparing);
 }
@@ -318,10 +330,8 @@ TEST_CASE_METHOD(PlrWizardFixture, "PLR wizard: a failed RPC fails the wizard",
         CHECK(wizard_step() == PlrWizardStep::Failed);
         CHECK(client.count(helix::kPlrAbortRpc) == 1);
         CHECK(client.count(helix::kPlrCommitRpc) == 0);
-        lv_subject_t* error = lv_xml_get_subject(nullptr, "plr_wizard_error");
-        REQUIRE(error != nullptr);
-        CHECK(std::string(lv_subject_get_string(error)).find("plr_klippy_error") !=
-              std::string::npos);
+        CHECK_FALSE(subject_text("plr_wizard_error").empty());
+        CHECK(subject_text("plr_wizard_error").find("plr_") == std::string::npos);
     }
 }
 
@@ -376,12 +386,6 @@ int z_moves_since(const RecordingClient& client, size_t from) {
         }
     }
     return n;
-}
-
-std::string subject_text(const char* name) {
-    lv_subject_t* s = lv_xml_get_subject(nullptr, name);
-    REQUIRE(s != nullptr);
-    return lv_subject_get_string(s);
 }
 
 lv_obj_t* wizard_widget(const char* name) {
@@ -583,7 +587,12 @@ TEST_CASE_METHOD(PlrWizardFixture, "PLR wizard: a background plan failure shows 
         open();
         REQUIRE(run_past(PlrWizardStep::Offer));
         CHECK(wizard_step() == PlrWizardStep::Failed);
-        CHECK(subject_text("plr_wizard_error").find("multi_material") != std::string::npos);
+        CHECK(subject_text("plr_wizard_error") ==
+              helix::ui::plr_failure_text("plr_scan_failed: multi_material: active tool 1 / 1"));
+        // Each cause has its own sentence; an error that is not the plugin's keeps its text.
+        CHECK(helix::ui::plr_failure_text("plr_klippy_error: seek_ignored: x") !=
+              helix::ui::plr_failure_text("plr_klippy_error: x"));
+        CHECK(helix::ui::plr_failure_text("Request timed out") == "Request timed out");
     }
     SECTION("the plan stays pending after plan_ready") {
         helix::ScopedEnv fail{"HELIX_MOCK_PLR_FAIL", "plan_loop"};
@@ -618,7 +627,8 @@ TEST_CASE_METHOD(PlrWizardFixture,
     CHECK_FALSE(client.impl().mock_plr_interrupted());
 }
 
-TEST_CASE_METHOD(PlrWizardFixture, "PLR: the first-run tour waits for the resume offer and wizard",
+TEST_CASE_METHOD(PlrWizardFixture,
+                 "PLR: the first-run tour and the update notice stay off the resume",
                  "[plr][wizard_overlay][prompt][tour]") {
     auto* cfg = helix::Config::get_instance();
     cfg->set<bool>("/tour/completed", false);
@@ -633,6 +643,8 @@ TEST_CASE_METHOD(PlrWizardFixture, "PLR: the first-run tour waits for the resume
 
     const helix::PlrRecoveryPlan plan =
         helix::plr_build_plan(helix::PlrBackendType::GENERIC, "part.gcode", {});
+    helix::ui::show_update_notification();
+    settle();
     helix::ui::show_plr_recovery_prompt(&api, plan);
     settle();
     lv_obj_t* offer = ModalStack::instance().top_dialog();
@@ -645,6 +657,8 @@ TEST_CASE_METHOD(PlrWizardFixture, "PLR: the first-run tour waits for the resume
     // Resume: the offer closes and the wizard covers Home instead.
     Modal::hide(offer);
     helix::ui::run_plr_resume(&api, plan);
+    settle();
+    helix::publish_ui_request({helix::UiRequestKind::ShowUpdateNotification});
     settle();
     REQUIRE(ModalStack::instance().empty());
     REQUIRE(wizard_step() == PlrWizardStep::Checks);
@@ -715,6 +729,24 @@ TEST_CASE_METHOD(PlrWizardFixture, "PLR offer: a pushed plugin status that offer
     CHECK(ModalStack::instance().top_dialog() != nullptr);
 }
 
+TEST_CASE_METHOD(PlrWizardFixture, "PLR offer: a failed resume is offered again once it is closed",
+                 "[plr][prompt][generic]") {
+    OfferControllerScope scope{api};
+    helix::ui::PlrOfferController controller;
+    settle();
+    REQUIRE(PlrOfferControllerTestAccess::prompted(controller));
+    Modal::hide(ModalStack::instance().top_dialog());
+    {
+        helix::ScopedEnv fail{"HELIX_MOCK_PLR_FAIL", "plan"};
+        open();
+        REQUIRE(wizard_step() == PlrWizardStep::Failed);
+    }
+    REQUIRE(ModalStack::instance().top_dialog() == nullptr);
+    NavigationManager::instance().go_back();
+    settle();
+    CHECK(ModalStack::instance().top_dialog() != nullptr);
+}
+
 TEST_CASE_METHOD(PlrWizardFixture,
                  "PLR offer: a wizard torn down without a dismiss no longer holds the offer",
                  "[plr][prompt][generic]") {
@@ -733,4 +765,28 @@ TEST_CASE_METHOD(PlrWizardFixture,
     client.dispatch_method_callback(helix::kPlrStatusNotify, offering_status_push());
     settle();
     CHECK(PlrOfferControllerTestAccess::prompted(controller));
+}
+
+TEST_CASE_METHOD(PlrWizardFixture,
+                 "PLR prompt: Discard forgets the print only after it is confirmed",
+                 "[plr][prompt][generic]") {
+    const helix::PlrRecoveryPlan plan =
+        helix::plr_build_plan(helix::PlrBackendType::GENERIC, "part.gcode", {});
+    helix::ui::show_plr_recovery_prompt(&api, plan);
+    const auto tap = [this](const char* button) {
+        lv_obj_t* dialog = ModalStack::instance().top_dialog();
+        REQUIRE(dialog != nullptr);
+        lv_obj_t* btn = lv_obj_find_by_name(dialog, button);
+        REQUIRE(btn != nullptr);
+        lv_obj_send_event(btn, LV_EVENT_CLICKED, nullptr);
+        settle();
+    };
+
+    tap("btn_secondary"); // Discard
+    tap("btn_secondary"); // Keep: back to the offer
+    CHECK(client.count(helix::kPlrDiscardRpc) == 0);
+
+    tap("btn_secondary");
+    tap("btn_primary");
+    CHECK(client.count(helix::kPlrDiscardRpc) == 1);
 }

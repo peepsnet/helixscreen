@@ -12,10 +12,8 @@
 #include "ams_backend_afc.h"
 #include "ams_dryer.h"
 #include "ams_state.h"
-#include "json_utils.h"
 #include "moonraker_client_mock.h"
 #include "test_helpers/registered_backend.h"
-#include "test_helpers/scoped_env.h"
 
 #include <limits>
 #include <string>
@@ -43,6 +41,10 @@ class AfcAceHelper : public AmsBackendAfc {
 
     std::vector<std::string> gcodes;
     AmsError execute_gcode(const std::string& gcode) override {
+        return execute_gcode(gcode, nullptr, nullptr, false);
+    }
+    AmsError execute_gcode(const std::string& gcode, SharedCallback<void()>,
+                           SharedCallback<void(const MoonrakerError&)>, bool) override {
         gcodes.push_back(gcode);
         return AmsErrorHelper::success();
     }
@@ -170,6 +172,40 @@ TEST_CASE_METHOD(LVGLTestFixture, "AFC ACE unit: the dryer and climate reach the
     CHECK(afc.unit(0).environment.has_value());
 }
 
+TEST_CASE_METHOD(LVGLTestFixture, "AFC ACE unit: an AFC that publishes ace_dry_rotate rotates",
+                 "[afc][afc_ace][ams]") {
+    helix::test::RegisteredBackend<AfcAceHelper> reg{eight_lanes()};
+    AfcAceHelper& afc = *reg;
+    DryingRequest request;
+    request.temp_c = 50.0f;
+    request.duration_min = 240;
+    request.unit = 0;
+    request.rotate = true;
+
+    SECTION("without the key there is no rotation and nothing is sent") {
+        afc.feed(ace_and_turtle({{"ace_dryer", "stop"}}));
+        CHECK_FALSE(helix::dryer_info(afc, 0).supports_rotation);
+        CHECK_FALSE(afc.as<IDryer>()->start_drying_request(request).success());
+        CHECK(afc.gcodes.empty());
+    }
+    SECTION("with it, a rotating start sends ROTATE=1 and takes no gate selection") {
+        afc.feed(ace_and_turtle({{"ace_dryer", "stop"}, {"ace_dry_rotate", false}}));
+        CHECK(helix::dryer_info(afc, 0).supports_rotation);
+        REQUIRE(afc.as<IDryer>()->start_drying_request(request).success());
+        CHECK(afc.gcodes ==
+              std::vector<std::string>{"AFC_ACE_DRY UNIT=Ace_1 TEMP=50 DURATION=240 ROTATE=1"});
+        afc.gcodes.clear();
+        request.gates = {0};
+        CHECK_FALSE(afc.as<IDryer>()->start_drying_request(request).success());
+        CHECK(afc.gcodes.empty());
+    }
+    SECTION("a rotating cycle says it rotates") {
+        afc.feed(ace_and_turtle(
+            {{"ace_dryer", "drying"}, {"ace_dryer_target", 50}, {"ace_dry_rotate", true}}));
+        CHECK(helix::dryer_info(afc, 0).rotating);
+    }
+}
+
 TEST_CASE_METHOD(LVGLTestFixture,
                  "AFC ACE unit: dryer commands name the unit, within the ACE Pro's range",
                  "[afc][afc_ace][ams][dryer_request]") {
@@ -210,7 +246,8 @@ TEST_CASE_METHOD(LVGLTestFixture,
         afc.feed(ace_and_turtle(fields));
         CHECK(helix::dryer_info(afc, 0).supported == row.has_dryer);
 
-        const AmsError err = afc.start_drying(row.temp_c, row.duration_min, -1, row.unit);
+        const AmsError err =
+            afc.as<IDryer>()->start_drying(row.temp_c, row.duration_min, -1, row.unit);
         CHECK(err.success() == (row.sent != nullptr));
         CHECK(afc.gcodes ==
               (row.sent ? std::vector<std::string>{row.sent} : std::vector<std::string>{}));
@@ -219,8 +256,9 @@ TEST_CASE_METHOD(LVGLTestFixture,
     helix::test::RegisteredBackend<AfcAceHelper> reg{eight_lanes()};
     AfcAceHelper& afc = *reg;
     afc.feed(ace_and_turtle({{"ace_dryer", "stop"}, {"ace_temp", 25.0}}));
-    CHECK(afc.start_drying(34.9f, 60, -1, 0).suggestion == "Set temperature between 35°C and 55°C");
-    REQUIRE(afc.stop_drying(0).success());
+    CHECK(afc.as<IDryer>()->start_drying(34.9f, 60, -1, 0).suggestion ==
+          "Set temperature between 35°C and 55°C");
+    REQUIRE(afc.as<IDryer>()->stop_drying(0).success());
     CHECK(afc.gcodes == std::vector<std::string>{"AFC_ACE_DRY_STOP UNIT=Ace_1"});
 }
 
@@ -272,4 +310,41 @@ TEST_CASE_METHOD(LVGLTestFixture, "AFC ACE unit: the subscription carries the cl
     const auto zones = afc.get_environment_zones(-1);
     REQUIRE(zones.size() == 1);
     CHECK(zones[0].label == "Ace2 1");
+}
+
+TEST_CASE_METHOD(LVGLTestFixture, "AFC: AFC_RFID_scan lists the lanes Scan Spool Tag reads",
+                 "[afc][afc_rfid][ams]") {
+    helix::test::RegisteredBackend<AfcAceHelper> reg{eight_lanes()};
+    AfcAceHelper& afc = *reg;
+    auto* rfid = afc.as<IRfidScan>();
+    REQUIRE(rfid != nullptr);
+
+    SECTION("an AFC without the object offers no scan") {
+        afc.feed(ace_and_turtle({{"ace_dryer", "stop"}}));
+        CHECK_FALSE(rfid->rfid_scan_ready(1).has_value());
+        CHECK_FALSE(rfid->scan_rfid_tag(1).success());
+        CHECK(afc.gcodes.empty());
+    }
+    SECTION("a listed lane scans by name; a busy one says so; an unlisted one has none") {
+        nlohmann::json frame = ace_and_turtle({{"ace_dryer", "stop"}});
+        frame["AFC_RFID_scan"] = {{"lanes", {{"lane2", true}, {"lane6", false}}}};
+        afc.feed(frame);
+        CHECK(rfid->rfid_scan_ready(1) == std::optional<bool>{true});
+        CHECK(rfid->rfid_scan_ready(5) == std::optional<bool>{false});
+        CHECK_FALSE(rfid->rfid_scan_ready(0).has_value());
+        REQUIRE(rfid->scan_rfid_tag(1).success());
+        CHECK_FALSE(rfid->scan_rfid_tag(0).success());
+        CHECK(afc.gcodes == std::vector<std::string>{"AFC_RFID_SCAN LANE=lane2"});
+
+        // A later frame replaces the list: lane6 became ready, lane2 left.
+        afc.feed({{"AFC_RFID_scan", {{"lanes", {{"lane6", true}}}}}});
+        CHECK(rfid->rfid_scan_ready(5) == std::optional<bool>{true});
+        CHECK_FALSE(rfid->rfid_scan_ready(1).has_value());
+    }
+    SECTION("the subscription asks for its lanes") {
+        const auto objects = AmsBackendAfc::required_status_objects(
+            std::vector<std::string>{"AFC", "AFC_RFID_scan", "AFC_ACE Ace_1"});
+        REQUIRE(objects.contains("AFC_RFID_scan"));
+        CHECK(objects["AFC_RFID_scan"] == nlohmann::json::array({"lanes"}));
+    }
 }

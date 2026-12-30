@@ -11,7 +11,6 @@
 #include "app_globals.h"
 #include "core/update_queue.h"
 #include "filament_display_name.h"
-#include "lane_source_store.h"
 #include "lvgl.h"
 #include "moonraker_api_mock.h"
 #include "moonraker_client_mock.h"
@@ -93,8 +92,6 @@ SpoolInfo make_spool(int id, std::string vendor, std::string filament_name, std:
     SpoolInfo spool;
     spool.id = id;
     spool.vendor = std::move(vendor);
-    // parse_spool_info() puts Spoolman's filament.name in color_name — the
-    // conflation the cache reads through. See identity_from_spool().
     spool.filament_name = std::move(filament_name);
     spool.material = std::move(material);
     spool.color_hex = "FFB6C1";
@@ -118,17 +115,7 @@ class IdentityCacheFixture : public LVGLTestFixture {
   public:
     IdentityCacheFixture() {
         get_printer_state().init_subjects(false);
-        // AmsState's subjects too: the identity tests assert on
-        // slots_version, and bump_slots_version()'s get+set on a
-        // never-initialized lv_subject_t warns and DROPS both writes — the
-        // counter stays 0 while the cache still fills, and the test fails as
-        // 0 > 0. In-family an earlier case's ams.init_subjects(false) hides
-        // this (shard composition, not scheduling, is the flake); run alone
-        // at case granularity nothing initializes the subject. Production
-        // cannot hit this (subject_initializer brings AmsState up before
-        // SpoolmanManager can poll), so this is test self-sufficiency, not a
-        // product fix — the file asserts on AmsState state, so the file owns
-        // initializing it.
+        // bump_slots_version() drops its writes on a subject nothing initialized.
         AmsState::instance().init_subjects(true);
         IdTA::reset(SpoolmanManager::instance());
         AmsState::instance().clear_external_spool_info();
@@ -203,9 +190,7 @@ TEST_CASE_METHOD(IdentityCacheFixture, "SpoolmanManager identity: an id's life i
 TEST_CASE_METHOD(IdentityCacheFixture,
                  "SpoolmanManager identity: cleared when printer_has_spoolman goes 0",
                  "[spoolman][identity]") {
-    // Start from a Spoolman that is available, whatever an earlier case left
-    // behind: the observer fires on attach, and a 0 delivered there would clear
-    // the cache before the transition under test ever happens.
+    // The observer fires on attach: a 0 delivered there would clear the cache too early.
     set_spoolman_available(true);
     IdTA::rewire_subjects(SpoolmanManager::instance());
     REQUIRE(IdTA::observes_availability(SpoolmanManager::instance()));
@@ -216,9 +201,7 @@ TEST_CASE_METHOD(IdentityCacheFixture,
     REQUIRE(SpoolmanManager::find_identity(1).has_value());
     REQUIRE(SpoolmanManager::is_identity_unresolvable(2));
 
-    // Spoolman disappeared — the same force-stop path that kills the poll timer
-    // must drop the cache, or a printer switch would keep serving names from the
-    // previous Spoolman.
+    // Or a printer switch would keep serving names from the previous Spoolman.
     set_spoolman_available(false);
     drain(); // the setter defers the subject write, and observe<int>() defers the handler
 
@@ -257,7 +240,7 @@ TEST_CASE_METHOD(IdentityCacheFixture,
     enum class Cache { Cold, Holds77, Dropped, Unresolvable };
     constexpr uint32_t kPink = 0xFFB6C1;
     // The word the color algorithm would give the slot.
-    const std::string algorithmic = helix::get_color_name_from_hex(kPink);
+    const std::string algorithmic = helix::get_color_name_from_hex(kPink, false);
     REQUIRE_FALSE(algorithmic.empty());
     struct Row {
         const char* what;
@@ -336,7 +319,7 @@ TEST_CASE_METHOD(IdentityCacheFixture,
         std::string label;
     };
     const Row row = GENERATE_COPY(values<Row>({
-        {"a color alone", true, 0, helix::get_color_name_from_hex(kPink) + " PLA"},
+        {"a color alone", true, 0, helix::get_color_name_from_hex(kPink, false) + " PLA"},
         {"no external spool: the card's own wording", false, 0, std::string(lv_tr("External"))},
         {"the cached identity", true, 55, "Polymaker Ambrosia Pink PLA"},
     }));
@@ -380,7 +363,6 @@ TEST_CASE_METHOD(IdentityCacheFixture,
 
     SlotInfo slot = h.backend->get_slot_info(0);
     slot.spoolman_id = 1;
-    // Exactly what mock spool 1 reports: the weights-unchanged early return fires.
     slot.remaining_weight_g = 850.0f;
     slot.total_weight_g = 1000.0f;
     helix::test::apply_edit(*h.backend, 0, slot);
@@ -423,8 +405,6 @@ TEST_CASE_METHOD(IdentityCacheFixture,
     REQUIRE(name != nullptr);
     REQUIRE(std::string(lv_subject_get_string(name)).empty());
 
-    // A lane only Spoolman can name picks the vendor up when the identity
-    // lands, with no slot change to carry it.
     h.poll();
     const auto identity = SpoolmanManager::find_identity(1);
     REQUIRE(identity.has_value());
@@ -434,7 +414,6 @@ TEST_CASE_METHOD(IdentityCacheFixture,
 
     SpoolmanManager::clear_identity_cache();
     AmsState::instance().sync_from_backend();
-    // The slot itself carries no name: only the identity can supply one.
     REQUIRE(std::string(lv_subject_get_string(name)).empty());
 
     h.poll();

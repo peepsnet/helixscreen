@@ -17,11 +17,9 @@
 
 #include "ui_print_start_controller.h"
 
-#include "../test_helpers/config_dir_guard.h"
 #include "../test_helpers/print_start_controller_test_access.h"
 #include "ams_backend_toolchanger.h"
 #include "ams_state.h"
-#include "core/static_panel_registry.h"
 #include "core/update_queue.h"
 #include "moonraker_api_mock.h"
 #include "moonraker_client_mock.h"
@@ -223,8 +221,7 @@ TEST_CASE("toolchanger: a swap at print start assigns both numbers", "[toolchang
     CHECK(backend.firmware.scripts.size() == 2);
 }
 
-TEST_CASE("toolchanger: gapped tool numbers remap and reset through the firmware",
-          "[toolchanger][2297]") {
+TEST_CASE("toolchanger: gapped tool numbers remap through the firmware", "[toolchanger][2297]") {
     // [tool T0] tool_number 0, [tool T2] 2, [tool T3] 3: slots 0, 1, 2.
     FirmwareBackedToolChanger backend(ToolSpec{{"T0", 0}, {"T2", 2}, {"T3", 3}});
     REQUIRE(backend.get_tool_mapping() == std::vector<int>{0, -1, 1, 2});
@@ -234,12 +231,6 @@ TEST_CASE("toolchanger: gapped tool numbers remap and reset through the firmware
     CHECK(backend.firmware.tools_failing_verify().empty());
     CHECK(backend.firmware.lookup() ==
           std::map<int, std::string>{{0, "tool T3"}, {2, "tool T2"}, {3, "tool T0"}});
-
-    REQUIRE(backend.reset_tool_mappings().success());
-    backend.echo();
-    CHECK(backend.firmware.tools_failing_verify().empty());
-    CHECK(backend.firmware.lookup() ==
-          std::map<int, std::string>{{0, "tool T0"}, {2, "tool T2"}, {3, "tool T3"}});
 }
 
 TEST_CASE("toolchanger: a tool parked on the spare number is no row of the map",

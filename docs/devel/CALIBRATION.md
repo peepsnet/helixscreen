@@ -55,7 +55,10 @@ cover those. The end-user view is [docs/user/guide/calibration.md](../user/guide
 | `include/ui_rotation_distance_overlay.h`, `src/ui/calibration/ui_rotation_distance_overlay.cpp`, `ui_xml/rotation_distance_overlay.xml`, `src/ui/calibration/ui_rotation_distance_sketch.cpp` | Calibration -> Rotation distance |
 | `include/skew_ring.h`, `src/calibration/skew_ring.cpp` | Skew ring: the ring's geometry and the arithmetic from eight lengths to skew, shrinkage and wall offset. No LVGL |
 | `include/skew_ring_session.h`, `src/calibration/skew_ring_session.cpp` | The readings: which spot is next, the third reading, what to measure again. Stored as they are typed |
-| `include/skew_ring_print.h`, `src/calibration/skew_ring_print.cpp` | A shipped toolpath adapted to this printer |
+| `include/toolpath_print.h`, `src/calibration/toolpath_print.cpp` | A shipped toolpath (`toolpath::Model`) adapted to this printer. No LVGL |
+| `include/toolpath_printer.h`, `src/ui/calibration/toolpath_printer.cpp` | `ToolpathPrinter`: the filament, the refusals, and one print from file to finish. The ring and the cube each own one |
+| `include/skew_ring_print.h`, `include/test_cube_print.h` | Which toolpaths the ring and the cube ship |
+| `include/ui_test_cube_overlay.h`, `src/ui/calibration/ui_test_cube_overlay.cpp`, `ui_xml/test_cube_overlay.xml` | Calibration -> Test cube; publishes `test_cube_*` |
 | `include/skew_save.h`, `src/calibration/skew_save.cpp` | The config edits that save or remove a skew, as a plan to show first. Macro reading, `MacroEdit` and `managed_by_firmware()` are `include/macro_edit.h`; the config reader and preview wording are `include/macro_edit_ui.h` |
 | `include/skew_ring_runner.h`, `src/ui/calibration/skew_ring_runner.cpp`, `src/ui/calibration/skew_save_runner.cpp` | The run and the save; publish `skew_ring_*` |
 | `src/ui/calibration/ui_skew_ring_overlay.cpp`, `ui_xml/skew_ring_overlay.xml`, `src/ui/calibration/ui_skew_ring_sketch.cpp` | Calibration -> Skew and shrinkage |
@@ -105,10 +108,10 @@ constexpr std::array<StepRow, kBuiltinCount> kBuiltin{{
 | `belt_tension` | Belt tension | Recommended | the same |
 | `cutter` | Cutter position | Recommended | the same |
 | `probe_scan_calibration` | Probe scan calibration | Recommended | the same |
-| `z_offset` | Z offset | Recommended | a probe, the printer does not re-apply a Z offset per head, and the tool offset calibration does not already set the reference tool's Z |
+| `z_offset` | Z offset | Recommended | a probe, the offset would hold (`z_offset_cal_refused()`: not re-applied per head, not dropped by the firmware at the next print), and the tool offset calibration does not already set the reference tool's Z |
 | `heaters` | Heaters | Recommended | always |
 | `bed_mesh` | Bed mesh | Recommended | `HasBedMesh` |
-| `input_shaper` | Input shaper | Recommended | `HasAccelerometer` |
+| `input_shaper` | Input shaper | Recommended | `HasAccelerometer`; where `firmware_measures_shapers()`, the firmware offers the routine, and the step is a `StepKind::Firmware` one |
 | `pressure_advance` | Pressure advance | Optional | `HasPaCal` (a printer that measures pressure advance itself) |
 | `belt_compare` | Belt balance | Optional | an accelerometer and `SupportsBeltCompare` |
 | `bed_screws` | Bed screws | Optional | `HasScrewsTilt` |
@@ -116,10 +119,12 @@ constexpr std::array<StepRow, kBuiltinCount> kBuiltin{{
 | `vertical_artifact` | Vertical artifact compensation | OnRequest | `HasStepperResonanceCal` |
 | `pa_tuning` | Pressure advance tuning | OnRequest | always |
 | `first_layer_coach` | First-layer coach | OnRequest | always; the screen refuses to start without a reported Z offset or `[respond]` |
-| `vibration_check` | Vertical artifact check | OnRequest | `SupportsRippleCheck` |
+| `vibration_check` | Vertical artifact check | OnRequest | `SupportsRippleCheck` (never where `firmware_measures_shapers()`: its carriages change with the tool) |
 | `tip_forming` | Tip forming | OnRequest | the filament system forms tips the screen can tune |
 | `rotation_distance` | Rotation distance | OnRequest | the config gives the active extruder a `rotation_distance` |
 | `skew_ring` | Skew and shrinkage | Optional | a shipped ring fits the bed (`skew_ring_fits`) |
+| `test_cube` | Test cube | OnRequest | the cube fits the bed (`test_cube_fits`) |
+| `max_flow` | Max flow | OnRequest | its patches fit the bed (`max_flow_test_fits`); `MAX_VOLUMETRIC_FLOW.md` |
 
 The "Shown when" column is `applies()` (`src/printer/calibration_catalog.cpp#applies`), which
 mirrors the capability conditions the Advanced panel's old calibration rows used.
@@ -221,8 +226,9 @@ runs any of it.
   `RoutineRow` per routine it runs. A row's `available` predicate reads only what the printer
   exposes (config sections, `gcode_macro` objects); its `variants` builds the ways the routine runs
   on this printer ("X belt", "Y belt"), each a list of `RoutineAction`s: `Gcode`,
-  `PositionedGcode`, `Prompt` (art, text, button) and `PowerCycle` (what the owner does, and
-  what the screen says once the printer is back). A `PositionedGcode` follows the firmware's
+  `PositionedGcode`, `Prompt` (art, text, button), `PowerCycle` (what the owner does, and
+  what the screen says once the printer is back) and `SaveConfig` (`SaveConfigWatch`: done once
+  Klipper is back from the restart). A `PositionedGcode` follows the firmware's
   own console reply (`firmware_reply_begins()`, Klipper's `// ` set aside): its `waits_reply`
   sends the command once more at once, since the owner positioned the machine beforehand; it is
   done only on its `done_reply`. Any `!!` line during a command, an unrelated reply or none
@@ -237,6 +243,12 @@ runs any of it.
 | | `belt_tension` | `BELT_TENSION`, or `BELT_TENSION AXES=X` / `AXES=Y` |
 | | `cutter` | `CALIBRATE_CUT_POS`; its bar follows the firmware's `Cut calibration: probing X=<x>` lines between `[box] pre_cut_cal_pos_x` and `check_cut_pos_x_min` (fallbacks -5.0 and -9.5), 100% on `Cut calibration complete` |
 | | `probe_scan_calibration` | mixed probe mode (`[prtouch]` and `[cartographer]`): `G28`, `PRTOUCH_SCAN_CALIBRATE` |
+| Sovol M1D | `input_shaper` | `_INPUT_SHAPER`, then `SaveConfig` |
+
+**The input shaper as a routine.** A provider with `measures_shapers` set has heads on separate
+carriages, each with its own accelerometer and saved shapers. The Input shaper panel's X/Y test and
+`[input_shaper]` save would mix them up, so `open_input_shaper_panel()` opens the routine there, the
+guided run leaves the step out, and without the routine there is no step.
 
 **Progress inside one command.** A `RoutineAction` may carry a `ProgressSource` (its console-line
 prefix, its done prefix, and the config keys holding the two ends of the range it counts across).
@@ -388,6 +400,9 @@ printer's Moonraker database, namespace `helix-screen`, key `calibration_history
 ```
 
 - `summary` is ready to show; `values` keeps the numbers for later steps to estimate from.
+- **A save writes only what changed**, as a dotted key (`calibration_history.steps.<id>`,
+  `calibration_history.resume`), so two screens do not drop each other's steps. It reads the
+  document first: a failed read or a document this version cannot read is left as it is.
 - **The guided run is the only writer.** `MoonrakerRunFinisher::record()` records each finished
   step once its Save all is known to have happened. A calibration run from its own screen does
   not record; its tile keeps showing the In-config value instead.
@@ -1181,3 +1196,41 @@ profile that lacks one.
 
 Klipper reports a profile name after `SET_SKEW CLEAR=1` too, so the name alone does not say that
 correction is on. Not in the ESP32 image.
+
+## Test Cube
+
+Calibration -> Test cube prints the HelixScreen cube: 25.00 mm on every side, the ribbon mark on
+the front, the axis letters, and marks at 5, 10, 15 and 20 mm on the Z side. Two upright edges are
+sharp: the front left one shows pressure advance and stays clear of cuts and seams, and the back
+right one holds the seam (`SHARP`, `SEAM_OUT` in `model.py`). It measures nothing
+itself and changes no calibration: an XY skew the printer has loaded stays on, unlike for the ring.
+
+**The confirmation** is every test print's own, `confirm_test_print()` (`include/pa_tower_start.h`):
+whose commands the printer will follow (`test_print_source()`), then the clear bed. Settings ->
+Safety & Alerts -> Confirm test prints turns it off, and then only a print still on the bed asks. How a test print
+starts on each printer: `docs/devel/PRINTER_MANAGER.md` § "Test Print Commands".
+
+**Slice it yourself** shows a QR code for `docs/images/user/test-cube.stl` on main (`kModelLink`,
+`include/test_cube_print.h`), so moving the file breaks the code on every installed screen. It is
+the 0.4 mm cube from `model.py --small`, and 847 KB, and no package carries it. The ring has no such button: its
+print turns skew correction off, and a ring sliced elsewhere would be measured with it on.
+
+**The toolpaths.** `assets/test_cube/` has one per nozzle (0.2, 0.4, 0.6, 0.8 mm), sliced by
+`scripts/gen_test_cube_toolpaths.py` from `tools/test_cube/model.py`, whose ribbon and letters are
+sized to each nozzle's line. `tools/test_cube/preview.py` draws a toolpath at its real line width:
+look at it before shipping a new one. OrcaSlicer's output differs from run to run, so a
+regenerated file is never byte-identical. `model.py --parts` writes the cube as four parts for a
+multicolor print from a slicer; the screen prints one color.
+
+**The print** goes through `ToolpathPrinter`, as the ring's does. `helix_test_cube.gcode` is not a
+tuner print (`is_tuner_print()`), so the usual completion message shows, and the file stays on the
+printer for a reprint. The next cube replaces it. A finished cube is dated in the calibration
+history.
+
+A print file made from a toolpath lowers the acceleration limit and puts the printer's own back in
+its last lines. `ToolpathAccelLimit` (`include/toolpath_printer.h`) covers the prints that never
+get there: it follows every print of the cube's or the ring's file, whoever started it, and restores
+the limit when that print is cut short. It takes the limit only while no job runs, since homing and
+start macros lower it for themselves; without one it restores the configured `max_accel`.
+
+Not in the ESP32 image: its flash has no room for the toolpaths.

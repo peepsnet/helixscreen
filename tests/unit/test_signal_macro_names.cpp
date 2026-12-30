@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/**
- * @file test_signal_macro_names.cpp
- * @brief The signal macro names and the forwarders that keep a visible name callable.
- */
-
 #include "../lvgl_test_fixture.h"
 #include "../test_helpers/moonraker_client_mock_test_access.h"
 #include "../test_helpers/scoped_env.h"
@@ -428,7 +423,8 @@ const json kCurrentPackObjects =
     json::array({"gcode_macro _HELIX_READY", "gcode_macro _HELIX_STATE", "gcode_macro _HELIX_PLAN",
                  "gcode_macro HELIX_START_PRINT", "gcode_macro HELIX_UNLOAD_FILAMENT",
                  "gcode_macro HELIX_MATERIAL_OFFSET", "gcode_macro _HELIX_MATERIAL_PA",
-                 "gcode_macro _HELIX_MATERIAL_PA_LANE"});
+                 "gcode_macro _HELIX_MATERIAL_PA_LANE", "gcode_macro HELIX_BOX_DRY",
+                 "gcode_macro HELIX_DEBUG_BUNDLE"});
 
 } // namespace
 

@@ -221,7 +221,7 @@ TEST_CASE("an unknown command line fails only a shipped sequence", "[bed_mesh_fl
     const Row rows[] = {
         {"shipped", true, "// Unknown command:\"LOAD_CELL_SAVE_TARE\"", true},
         {"any other", false, "// Unknown command:\"CLEAN_NOZZLE\"", false},
-        {"only mentioned", true, "// Skipping Unknown command:\"FOO\" in a narration line", false},
+        {"only mentioned", true, "// Skipping Unknown command:\"FOO\": serial error: retry", false},
     };
     for (const Row& row : rows) {
         INFO(row.name);
@@ -254,7 +254,8 @@ TEST_CASE_METHOD(CalibrationCollectorFixture,
 TEST_CASE_METHOD(CalibrationCollectorFixture, "a probed point is reported to the caller",
                  "[bed_mesh_flow]") {
     start();
-    client.dispatch_gcode_response("// probe at 9.998,9.998 is z=0.265669");
+    client.dispatch_gcode_response("// probe: open");
+    client.dispatch_gcode_response("// probe: at 9.998,9.998 bed will contact at z=0.265669");
     REQUIRE(progress.size() == 1);
     CHECK(progress[0].first == 1);
 }

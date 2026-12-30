@@ -19,7 +19,7 @@ reference you return to; each topic lives in exactly one place:
 
 ```bash
 make -j
-./build/bin/helix-screen --test -vv  # Mock printer + DEBUG logs
+./build/bin/helix-screen --test  # Mock printer, INFO logs (-vv for DEBUG)
 ```
 
 Environment setup and dependencies per OS: → [ONBOARDING.md](ONBOARDING.md).
@@ -70,6 +70,11 @@ F=filament-runout simulation.
 - Clears the cached hardware snapshot and the wizard's heater/sensor/fan/LED/filament-sensor selections, so stale hardware choices don't trigger false hardware-health warnings.
 
 This is the recovery path when an install-time auto-seed (see [INSTALLER.md](INSTALLER.md)) picked the wrong printer: re-run with `--wizard` to drop the seed and reconfigure from scratch.
+
+### Debug Bundle Without the App (`--send-debug-bundle`)
+
+Sends a debug bundle and prints its share code without starting the UI:
+[CRASH_REPORTER.md](CRASH_REPORTER.md#from-the-command-line).
 
 ### Printer Detection (`--detect-printer`)
 

@@ -63,7 +63,7 @@ ignored, as for `product_nozzle_temp()`.
 ### The shipped defaults
 
 `scripts/import_orca_filaments.py` writes them at `make regen-filaments`, from the pinned
-OrcaSlicer tag (`ORCA_TAG`, v2.4.1): for each type row, `type_flows()` takes the
+OrcaSlicer tag (`ORCA_TAG`, v2.4.1): for each type row, `type_numbers()` takes the
 OrcaFilamentLibrary's `Generic <type> @System` profile, else a base template that declares
 that `filament_type` (`fdm_filament_pps` for PPS), trying each Orca spelling of the type
 (`ORCA_TYPE_OVERRIDES`, `TYPE_MAP`: "Silk PLA" is Orca's "PLA Silk"). A type neither covers
@@ -143,6 +143,49 @@ diameter is the printer's `[extruder] filament_diameter`.
 
 Not capped: the Extrude button (the user's own speed setting), the generic load fallback's
 slow push (`filament_load_fallback_gcode()`, 5 mm/s into the melt zone, not a purge).
+
+## Measuring it: the max flow test
+
+Calibration > Max flow prints up to eight labeled patches, each at one steady flow, and the user
+taps the highest one without gaps. Saving writes the material's limit, the first source in the
+table above.
+
+| File | Role |
+|---|---|
+| `include/max_flow_test.h`, `src/calibration/max_flow_test.cpp` | The flows, the layout and the print file. Pure |
+| `include/ui_max_flow_test_overlay.h`, `src/ui/calibration/ui_max_flow_test_overlay.cpp`, `ui_xml/max_flow_test_overlay.xml`, `ui_xml/components/flow_test_patch.xml` | The screen; publishes `flow_test_*` |
+| `ToolpathPrinter::Request::generate` | Uploads, starts and follows the generated file like any test print |
+
+- **The range** (`flow_test::Range`): the user sets its lowest and highest flow. Until then it goes
+  around the limit in use, from the limit / 1.2 to twice it (`range_around()`): stock limits are
+  careful. Around a limit the user saved or a head's own cap it stops at 1.4 times. An unlimited
+  material gets a range around 8 mm³/s. `flows_over()` spaces the eight patches by one factor.
+- **The V0 that set the reach**: OrcaSlicer says 12 mm³/s for ASA; its patches were clean at 21
+  and had gaps at 22. A range to five times the limit spent half the plate on flows no such hotend
+  reaches.
+- **Finer steps**: the same print between the picked patch and the next one up. **Print again**
+  after picking the highest patch starts a range at that patch.
+- **Lowest flow first.** A skipping extruder spoils nothing before it, and the user can stop there.
+  Lines are as tall as the nozzle and 2.25 times as wide, which keeps the speed moderate at a high
+  flow.
+- **Each patch's number prints right before it**, at a safe flow, on the bare plate: on a patch of
+  the same color the strokes along its ridges cannot be seen. A ten-second rest follows, so every
+  patch starts from the same melt and a canceled print keeps its numbers. The pick screen shows the
+  patches where they lie on the bed, lowest at the back left.
+- **A patch's first lines, on the left, do not count.** They come from what melted during the rest,
+  so they look full at any flow; the lines after them show what the hotend keeps up with.
+- **Pressure advance is left alone.** A print cut short would leave a changed value behind.
+  Acceleration is changed, and `ToolpathAccelLimit` puts it back after a cancel too.
+- **No more than the printer can show**: the range stops at the flow its `max_velocity`, its
+  acceleration and the shortest patch reach (`flow_ceiling()`), so a label never promises more than was printed.
+- **A picked lane is changed to after the start macro**, and the file ends with the per-tool usage a
+  filament box reads (`toolpath::tool_usage()`).
+- **The run counts once its first patch is down**: `first_patch_seconds()` have passed since the
+  first extrusion and the file has advanced by one patch's share. The time alone also runs through
+  a start macro's purge and a filament change. A print that ended sooner keeps the run before it.
+- **What was printed is stored** in the printer's Moonraker database (`helix-screen` /
+  `max_flow_test`), so the pick can wait, or happen after a restart of the app.
+- A head's own cap still wins over a higher saved limit; saving then says so.
 
 ## Limitations
 

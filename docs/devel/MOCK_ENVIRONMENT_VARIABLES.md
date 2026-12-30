@@ -855,10 +855,11 @@ confirm step, and the plan's `requires` follows (`nozzle_clear` + `z_jogged`, or
 
 | Property | Value |
 |----------|-------|
-| Values | comma list of `mesh_unavailable`, `cold_bed`, `layer_start` |
+| Values | comma list of `mesh_unavailable`, `skew_unknown`, `cold_bed`, `layer_start` |
 | Default | none |
 
-Plan warnings. `mesh_unavailable` adds `accept_no_mesh` to `requires`; `cold_bed`
+Plan warnings. `mesh_unavailable` adds `accept_no_mesh` to `requires`, `skew_unknown`
+adds `accept_skew_unknown`; `cold_bed`
 reports the bed 30°C under its 60°C target, which the app reads as a cold bed and
 asks `accept_cold_bed` for; `layer_start` reports `method: "layer_start"`, the
 wizard's note that the print resumes at the start of the next layer, and adds
@@ -888,7 +889,7 @@ HELIX_MOCK_PID_BUSY_FAIL=30 ./build/bin/helix-screen --test
 | Values | `plan`, `prepare`, `commit`, `plan_background`, `plan_loop`, `no_lift_room` |
 | Default | none |
 
-`plan`, `prepare`, `commit`: that request fails with `plr_klippy_error`, which
+`plan`, `prepare`, `commit`: that request fails with `plr_klippy_error` (`prepare` as `seek_ignored`), which
 drives the wizard to its Failed step. A failed `prepare` or `commit` makes the
 wizard send `abort`. `plan_background`: `plan` answers `pending`, then
 `notify_plr_plan_ready` carries an `error` (a background scan that failed).
@@ -971,6 +972,20 @@ HELIX_MOCK_MOONRAKER_VERSION=v0.8.0 ./build/bin/helix-screen --test -vv
 ```
 
 Confirm via the log: `Moonraker v0.8.0 is older than 0.9.0`.
+
+### `HELIX_MOCK_MOONRAKER_WARNING`
+
+Put one entry in the `warnings` array of the mock's `server.info`.
+
+| Property | Value |
+|----------|-------|
+| Values | any text |
+| Default | unset (empty array) |
+| Affects | A "Moonraker warning" row in notification history, with no toast |
+
+```bash
+HELIX_MOCK_MOONRAKER_WARNING="Unparsed config section [foo] detected." ./build/bin/helix-screen --test -vv
+```
 
 ### `HELIX_MOCK_KLIPPER_VERSION`
 
@@ -1935,7 +1950,7 @@ Select which printer the mock Moonraker client impersonates. Drives the mock's r
 
 | Property | Value |
 |----------|-------|
-| **Values** | see `include/mock_persona.h#find_persona`: currently `voron_24`, `voron_trident`, `k1`, `k1max`, `ad5m`, `creator5`, `creator5_zmod`, `creator5_afc`, `generic_corexy`, `generic_bedslinger`, `multi_extruder`, `delta`, `snapmaker_u1`, `cc1`, `cc2`, `ad5x`, `k2`. Matched exactly (case-sensitive); an unrecognised value falls back to `voron_24` with a warning listing the valid ids |
+| **Values** | see `include/mock_persona.h#find_persona`: currently `voron_24`, `voron_trident`, `k1`, `k1max`, `ad5m`, `creator5`, `creator5_zmod`, `creator5_afc`, `generic_corexy`, `generic_bedslinger`, `multi_extruder`, `delta`, `snapmaker_u1`, `cc1`, `cc2`, `ad5x`, `k2`, `m1d`, `m1d_advanced`. Matched exactly (case-sensitive); an unrecognised value falls back to `voron_24` with a warning listing the valid ids |
 | **Default** | `voron_24` (Voron 2.4); unset and empty both select it silently |
 | **File** | `include/mock_persona.h` |
 
@@ -1972,6 +1987,9 @@ HELIX_MOCK_PRINTER=ad5x ./build/bin/helix-screen --test -vv
 
 # Creality K2 Plus with the CFS box
 HELIX_MOCK_PRINTER=k2 ./build/bin/helix-screen --test -s 800x480 -vv
+
+# Sovol M1D Essential (m1d_advanced adds the enclosure's chamber heater)
+HELIX_MOCK_PRINTER=m1d ./build/bin/helix-screen --test -s 800x480 -vv
 ```
 
 `cc1`: run with `-s micro`, the CC1's 480x272 screen. The persona mirrors the
@@ -2084,6 +2102,16 @@ consults so they cannot disagree about what the mock is presenting.
 Build volume is deliberately left at the generic mock value: the Creator 5 Pro's
 real travel limits are not documented in this repo, and detection keys off
 `ff_toolchange`, not the volume.
+
+#### The `m1d` and `m1d_advanced` personas
+
+Sovol M1D Essential and Advanced: mock HARDWARE, so the production
+`AmsBackendToolChanger` drives them. A fixed head (T0, `extruder`) and six docked
+nozzles (T1-T6, `heater_generic Nozzle_<n>`) sharing `flexible_extruder`, with
+`fan_generic fan0` to `fan3`. The changer is `uninitialized` until `G28`,
+`INITIALIZE_TOOLCHANGER` or a `T<n>` (which homes first); homing selects T0 unless it homes Y
+alone. A `T<n>`, or the `_T_INNER MAP=0 T=<n>` the app sends, moves `toolhead.extruder` first, then reports the tool and `bound_heater`; its
+status never reads `changing`. Advanced adds `heater_generic chamber_temp`.
 
 #### The `creator5_afc` persona
 

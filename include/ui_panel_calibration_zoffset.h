@@ -62,14 +62,15 @@ class ZOffsetCalibrationPanel : public OverlayBase {
      * @brief Calibration state machine states
      */
     enum class State {
-        IDLE,      ///< Ready to start, showing instructions
-        PROBING,   ///< PROBE_CALIBRATE running
-        ADJUSTING, ///< Interactive Z adjustment phase
-        SAVING,    ///< ACCEPT sent, waiting for SAVE_CONFIG
-        COMPLETE,  ///< Calibration finished successfully
-        ERROR,     ///< Error occurred
-        WARMING,   ///< Bed warming before calibration (6)
-        REVIEW     ///< The accepted result, with Save to Config / Keep for Now / Discard (7)
+        IDLE,        ///< Ready to start, showing instructions
+        PROBING,     ///< PROBE_CALIBRATE running
+        ADJUSTING,   ///< Interactive Z adjustment phase
+        SAVING,      ///< ACCEPT sent, waiting for SAVE_CONFIG
+        COMPLETE,    ///< Calibration finished successfully
+        ERROR,       ///< Error occurred
+        WARMING,     ///< Bed warming before calibration (6)
+        REVIEW,      ///< The accepted result, with Save to Config / Keep for Now / Discard (7)
+        CONSOLE_ONLY ///< No routine to run here: says what to run from the console (8)
     };
 
     ~ZOffsetCalibrationPanel() override;
@@ -249,6 +250,9 @@ class ZOffsetCalibrationPanel : public OverlayBase {
     /// own calibrate command even on a FIRMWARE_MANAGED printer
     /// (zoffset_cal::run_strategy()). Read live from the profile and the probe list.
     helix::ZOffsetCalibrationStrategy resolve_run_strategy() const;
+    /// The active probe's type. With none active, an Eddy NG on the printer still
+    /// counts: PROBE_CALIBRATE must never reach it.
+    helix::sensors::ProbeSensorType run_probe_type() const;
     /// The strategy of the run in progress, latched when it starts, so a probe
     /// rediscovery mid-session cannot switch its jogs, Accept or Abort to another
     /// strategy's commands; resolve_run_strategy() while no run is latched.
@@ -256,6 +260,8 @@ class ZOffsetCalibrationPanel : public OverlayBase {
     /// Fix the strategy for the run starting now. Released when the panel
     /// reaches IDLE, COMPLETE or ERROR.
     void latch_run_strategy();
+    /// Shows what to run instead when console_calibration_only() holds.
+    bool show_console_only_notice();
     void begin_probe_sequence(); ///< Start homing/probing (called after warming or directly)
     void adjust_z(float delta);
     void send_accept();

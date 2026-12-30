@@ -9,8 +9,6 @@
 // keeps every case's text and order and moves everything else here.
 #pragma once
 
-#include "ui_insert_notice.h"
-
 #include "../lvgl_test_fixture.h"
 #include "../ui_test_utils.h"
 #include "ams_backend_ad5x_ifs.h"
@@ -19,12 +17,9 @@
 #include "ams_step_operation.h"
 #include "ams_types.h"
 #include "app_globals.h"
-#include "core/http_executor.h"
-#include "filament_database.h"
 #include "filament_op_router.h"
 #include "filament_slot_override.h"
 #include "filament_slot_override_store.h"
-#include "filament_variants.h"
 #include "lane_resolver.h"
 #include "lane_source_store.h"
 #include "lane_translation.h"
@@ -38,9 +33,7 @@
 #include "test_helpers/mock_printer.h"
 #include "test_helpers/print_state_test_drivers.h"
 #include "test_helpers/registered_backend.h"
-#include "test_helpers/scoped_language.h"
 #include "test_helpers/seeded_override.h"
-#include "test_helpers/unique_temp_dir.h"
 #include "test_helpers/update_queue_test_access.h"
 
 #include <algorithm>
@@ -50,10 +43,9 @@
 #include <fstream>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <string>
-#include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 #include "../catch_amalgamated.hpp"
@@ -391,6 +383,21 @@ inline void drain_queue() {
     helix::ui::UpdateQueue::instance().drain();
 }
 
+/// The printer answers the last command: it ran, or it was refused with @p refusal. The callbacks
+/// go once used, as the client drops them.
+template <typename Backend> void answer(Backend& backend, const std::string& refusal = {}) {
+    const auto ran = std::exchange(backend.captured_completion, nullptr);
+    const auto failed = std::exchange(backend.captured_error, nullptr);
+    if (refusal.empty()) {
+        REQUIRE(ran != nullptr);
+        ran();
+    } else {
+        REQUIRE(failed != nullptr);
+        failed(macro_error(MoonrakerErrorType::JSON_RPC_ERROR, refusal));
+    }
+    drain_queue();
+}
+
 inline std::string slot_row(int slot1, const std::string& type, const std::string& hex) {
     return "// action:prompt_button " + std::to_string(slot1) + ": " + type +
            "|RUN_ZCOLOR SLOT=" + std::to_string(slot1) + " HEX=" + hex + " TYPE=" + type +
@@ -426,7 +433,7 @@ struct Ad5xHomingGuardFixture : public LVGLTestFixture {
         state.init_subjects(false);
         api = std::make_unique<MoonrakerAPIMock>(mock_client, state);
         backend = std::make_unique<Ad5xHomingGuardBackend>(api.get(), &mock_client);
-        // check_preconditions() short-circuits on a stopped backend; flip running_
+        // ready_for_locked() short-circuits on a stopped backend; flip running_
         // so the print-active gate is actually reached.
         Ad5xIfsTestAccess::set_running(*backend, true);
     }
@@ -484,6 +491,7 @@ class Ad5xRunoutOpBackend : public AmsBackendAd5xIfs {
     using AmsBackendAd5xIfs::AmsBackendAd5xIfs;
 
     std::vector<std::string> captured_gcodes;
+    helix::SharedCallback<void()> captured_completion;
 
     AmsError execute_gcode(const std::string& gcode) override {
         captured_gcodes.push_back(gcode);
@@ -492,13 +500,14 @@ class Ad5xRunoutOpBackend : public AmsBackendAd5xIfs {
     AmsError execute_gcode(const std::string& gcode,
                            helix::SharedCallback<void()> on_complete) override {
         captured_gcodes.push_back(gcode);
-        (void)on_complete;
+        captured_completion = std::move(on_complete);
         return AmsErrorHelper::success();
     }
-    AmsError execute_gcode(const std::string& gcode, helix::SharedCallback<void()> /*on_complete*/,
+    AmsError execute_gcode(const std::string& gcode, helix::SharedCallback<void()> on_complete,
                            helix::SharedCallback<void(const MoonrakerError&)> /*on_error*/,
                            bool /*silent*/) override {
         captured_gcodes.push_back(gcode);
+        captured_completion = std::move(on_complete);
         return AmsErrorHelper::success();
     }
     bool toolhead_homed() const override {

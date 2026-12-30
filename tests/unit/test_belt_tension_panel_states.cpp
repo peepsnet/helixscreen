@@ -1,31 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/**
- * @file test_belt_tension_panel_states.cpp
- * @brief The belt tension panel's four view states, its run queue and its gate.
- *
- * Drives the real singleton panel through MoonrakerClientMock's TEST_RESONANCES
- * transcript and asserts on the bt_* subjects the XML binds:
- *
- * 1. Start queues both paths, runs them in order and lands on RESULTS with
- *    the similarity headline, verdict, paired-peak facts and chart markers
- *    derived from compare_belt_paths() over the printer's sweep range.
- * 2. Re-test keeps the sibling path's run and ghosts the re-measured path's
- *    previous curve.
- * 3. Every mock failure mode and a silent sweep reach ERROR; a path whose
- *    sweep never rises above the peak floor is an error naming the path.
- * 4. Deactivating mid-run cancels listening and returns to START.
- * 5. Start is disabled while klippy is not READY, and re-arms.
- * 6. EMBEDDED tier never creates a chart.
- * 7. Tune walks the guided tuning loop: the already-matched offer, the
- *    calibration turn's full sweeps, the narrow baseline pair and each
- *    round's narrow sweeps, with advice and outcome lines from
- *    BeltTuneSession, then Confirm or Good Enough.
- */
-
 #include "ui_belt_gap_gauge.h"
 #include "ui_belt_names_overlay.h"
-#include "ui_belt_path_names.h"
 #include "ui_belt_path_sketch.h"
 #include "ui_belt_pluck.h"
 #include "ui_emergency_stop.h"
@@ -70,7 +46,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <limits>
 #include <optional>
 #include <string>
 #include <unistd.h>
@@ -106,7 +81,7 @@ class BeltPanelFixture : public XMLTestFixture {
         get_printer_state().set_printer_connection_state(
             static_cast<int>(ConnectionState::CONNECTED), nullptr);
         get_printer_state().set_klippy_state_sync(KlippyState::READY);
-        lv_subject_set_int(get_printer_state().print_state().get_print_active_subject(), 0);
+        lv_subject_set_int(get_printer_state().print_state().get_print_lifecycle_subject(), 0);
         lv_subject_set_string(get_printer_state().motion_state().get_homed_axes_subject(), "xyz");
         // The settling laps plan from the toolhead's limits and max velocity.
         set_toolhead_limits(500.0);
@@ -1438,11 +1413,11 @@ TEST_CASE("an untouched stepper is a repeat check", "[belt][panel][tune]") {
 
 TEST_CASE("the gate re-reads the calibrator when a sweep ends", "[belt][panel][gating]") {
     BeltPanelFixture fx;
-    lv_subject_t* print_active = get_printer_state().print_state().get_print_active_subject();
+    lv_subject_t* lifecycle = get_printer_state().print_state().get_print_lifecycle_subject();
     // A gate subject notifying mid-sweep reads the calibrator as busy.
     const auto notify_mid_sweep = [&] {
         fx.pump_ms(300);
-        lv_subject_notify(print_active);
+        lv_subject_notify(lifecycle);
         fx.pump_ms(100);
         REQUIRE(fx.state_int("bt_can_start") == 0);
     };
@@ -1687,7 +1662,8 @@ TEST_CASE("a gate that closes during a tuning sweep ends it in ERROR",
     fx.panel().handle_tune_measure_clicked();
     REQUIRE(fx.state_int("bt_tune_phase") == kPhaseSweeping);
 
-    lv_subject_set_int(get_printer_state().print_state().get_print_active_subject(), 1);
+    lv_subject_set_int(get_printer_state().print_state().get_print_lifecycle_subject(),
+                       static_cast<int>(PrintState::Preparing));
     fx.pump_ms(200);
     CHECK(fx.state_int("belt_tension_state") ==
           static_cast<int>(BeltTensionPanel::ViewState::ERROR));
@@ -1728,7 +1704,8 @@ TEST_CASE("a closed gate stops a Re-test", "[belt][panel][gating]") {
     BeltPanelFixture fx;
     run_to_results(fx);
 
-    lv_subject_set_int(get_printer_state().print_state().get_print_active_subject(), 1);
+    lv_subject_set_int(get_printer_state().print_state().get_print_lifecycle_subject(),
+                       static_cast<int>(PrintState::Preparing));
     fx.pump_ms(200);
     REQUIRE(fx.state_int("bt_can_start") == 0);
 

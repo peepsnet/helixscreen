@@ -18,7 +18,6 @@
 #include "core/update_queue.h"
 #include "helix-xml/src/xml/lv_xml.h"
 #include "standalone_dryer.h"
-#include "theme_manager.h"
 #include "zone_host.h"
 
 #include <algorithm>
@@ -263,6 +262,10 @@ TEST_CASE_METHOD(ZonesFixture, "A refresh keeps the zone set the overlay opened 
         REQUIRE(subject_text("ams_env_overlay_temp_text").rfind("32", 0) == 0);
         reading_changes(47.0f);
         CHECK(subject_text("ams_env_overlay_temp_text").rfind("47", 0) == 0);
+        // No temperature is no reading, never 0 degrees, here and on the unit's chip.
+        reading_changes(0.0f);
+        CHECK(subject_text("ams_env_overlay_temp_text") == "--");
+        CHECK(subject_text("ams_env_ind_0_temp_text") == "\xE2\x80\x94");
     }
 
     SECTION("a unit with no zones stays on its empty state") {
@@ -716,6 +719,8 @@ TEST_CASE_METHOD(ZonesFixture, "The box list groups standalone dryers after the 
     CHECK(subject_int("zone_ov_group_hidden_3") == 0);
     CHECK(subject_int("zone_ov_group_hidden_4") == 1);
     CHECK(subject_text("zone_ov_group_text_3") == "Test dryer");
+    // An EMU lane whose sensor has sent nothing lists no reading.
+    CHECK(subject_text("zone_ov_reading_1") == "--");
 }
 
 TEST_CASE_METHOD(ZonesFixture, "View all boxes is offered with no filament system",

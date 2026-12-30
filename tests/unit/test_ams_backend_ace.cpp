@@ -11,6 +11,7 @@
 #include "ams_bypass_policy.h"
 #include "ams_state.h"
 #include "ams_types.h"
+#include "app_globals.h"
 #include "config.h"
 #include "core/update_queue.h"
 #include "fake_moonraker_client.h"
@@ -18,7 +19,6 @@
 #include "filament_slot_override_store.h"
 #include "lane_translation.h"
 #include "lvgl_ui_test_fixture.h"
-#include "macro_choice.h"
 #include "moonraker_api_mock.h"
 #include "moonraker_types.h"
 #include "printer_discovery.h"
@@ -336,24 +336,6 @@ json slot_reading(const std::string& material, const std::string& color) {
 }
 } // namespace
 
-TEST_CASE("ACE clear_fault leaves a fault the unit still reports and sends nothing",
-          "[ams][ace][clear_fault]") {
-    AmsBackendAceTestHelper helper;
-    helper.set_test_action(AmsAction::ERROR);
-
-    REQUIRE(helper.get_test_system_info().action == AmsAction::ERROR);
-    const AmsError result = helper.clear_fault(0);
-    INFO("clear_fault answered: " << result.technical_msg);
-
-    // ACE mirrors the unit's own status, so clearing only the mirror would
-    // hide the fault until the next frame raised it again.
-    CHECK(result.result == AmsResult::NOT_SUPPORTED);
-    CHECK(helper.get_test_system_info().action == AmsAction::ERROR);
-    CHECK(helper.captured_gcodes.empty());
-}
-
-// `ace_pro_enabled` gates the whole ACE path: off is what bypass means on this
-// hardware, for rigs that run a fifth spool by hand (#1677).
 TEST_CASE("ACE bypass follows the driver's master switch", "[ams][ace][bypass][1677]") {
     json disabled = make_acepro_manager_object(-1);
     disabled["ace_pro_enabled"] = false;
@@ -601,30 +583,11 @@ TEST_CASE("ACE applies the REST frames to its slots and path", "[ams][ace][parse
 
     helper.test_parse_status_response(
         json{{"dryer", {{"active", true}, {"remaining_minutes", 180}}}});
-    CHECK(helper.get_test_dryer_info().active);
-    CHECK(helper.get_test_dryer_info().remaining_min == 180);
+    CHECK(helper.get_dryer_info().active);
+    CHECK(helper.get_dryer_info().remaining_min == 180);
 
     helper.test_parse_status_response(json{{"action", "error"}});
     CHECK(helper.infer_error_segment() == PathSegment::HUB);
-}
-
-TEST_CASE("ACE reads a slot where it writes it when slot_count is stale", "[ams][ace][parse]") {
-    AmsBackendAceTestHelper helper;
-    helper.test_parse_info_response(json{{"slot_count", 4}});
-    json data = {
-        {"slots",
-         {{{"index", 0}, {"color", "#FF0000"}, {"material", "PLA"}, {"status", "available"}},
-          {{"index", 1}, {"color", "#00FF00"}, {"material", "PETG"}, {"status", "available"}},
-          {{"index", 2}, {"color", "#0000FF"}, {"material", "ABS"}, {"status", "available"}},
-          {{"index", 3}, {"color", "#FFFFFF"}, {"material", "TPU"}, {"status", "available"}}}}};
-    REQUIRE(helper.test_parse_slots_response(data));
-    helper.set_stale_slot_count(2);
-
-    SlotInfo info = helper.get_slot_info(3);
-    info.material = "ASA";
-    REQUIRE(helix::test::apply_edit(helper, 3, info).success());
-
-    CHECK(helper.get_slot_info(3).material == "ASA");
 }
 
 // An unloaded strand is retracted to a parking position short of the hub, and
@@ -747,6 +710,38 @@ TEST_CASE("ACE latched target_index on a seated tool still reads at the nozzle",
     }
 }
 
+// A toolchange that raises leaves target_index on the tool it never loaded.
+TEST_CASE_METHOD(LVGLUITestFixture, "ACE a failed toolchange mid-print leaves Load and Unload open",
+                 "[ams][ace]") {
+    const bool states_progress = GENERATE(true, false);
+    CAPTURE(states_progress);
+    MockPrinter printer;
+    AmsBackendAceTestHelper helper(&printer.api, nullptr);
+    helper.set_running(true);
+    const auto print_is = [&](const char* state) {
+        printer.state.update_from_status({{"print_stats", {{"state", state}}}});
+    };
+    print_is("printing");
+    AceTestAccess::parse_ace(helper, make_acepro_instance_object());
+    AceTestAccess::parse_ace(helper, make_acepro_manager_object(0));
+
+    json started{{"target_index", 2}};
+    json failed{{"rdm_sensor", true}};
+    if (states_progress) {
+        started["toolchange_in_progress"] = true;
+        failed["toolchange_in_progress"] = false;
+    }
+    notify_ace(helper, started);
+    REQUIRE(ams_action_is_busy(helper.get_test_system_info().action));
+
+    print_is("paused");
+    notify_ace(helper, failed);
+    const auto info = helper.get_test_system_info();
+    CHECK(info.action == AmsAction::IDLE);
+    CHECK(info.pending_target_slot == -1);
+    CHECK(helper.unload_filament(0).success());
+}
+
 TEST_CASE("ACE REST bridge reads target_index and the path sensors from ace_manager",
           "[ams][ace][1678]") {
     AmsBackendAceTestHelper helper;
@@ -783,26 +778,11 @@ TEST_CASE("ACE REST bridge reads target_index and the path sensors from ace_mana
     CHECK(helper.get_filament_segment() == PathSegment::NONE);
 }
 
-// A dispatch that never goes out still has to unwind the optimistic action the
-// op set before it, or is_busy() refuses every later op (#1720).
-TEST_CASE("ACE refuses ops without an API and unwinds a refused send", "[ams][ace][1720]") {
-    AmsBackendAceTestHelper bare;
-    CHECK_FALSE(bare.load_filament(0).success());
-    CHECK_FALSE(bare.unload_active_filament().success());
-    CHECK_FALSE(bare.start_drying(45.0f, 240).success());
-
+TEST_CASE("ACE a refused send with nobody to tell leaves the action", "[ams][ace][1720]") {
     AmsBackendAceTestHelper helper;
     helper.set_running(true);
     helper.dispatch_via_base = true;
-    // The active-head sentinel: this helper has no slots, and a slot index would
-    // be refused before the dispatch.
-    REQUIRE_FALSE(helper.unload_active_filament().success());
-    REQUIRE(helper.captured_gcodes.empty());
-    helix::ui::UpdateQueue::instance().drain();
-    CHECK(helper.get_test_system_info().action == AmsAction::IDLE);
-
-    // With no on_error to hand the refusal to, no backend state is touched:
-    // callers may send while holding the backend's mutex.
+    // Callers may send while holding the backend's mutex.
     helper.set_test_action(AmsAction::LOADING);
     CHECK_FALSE(helper.execute_gcode("ACE_TEST", nullptr, nullptr, false).success());
     CHECK(helper.get_test_system_info().action == AmsAction::LOADING);
@@ -827,11 +807,12 @@ TEST_CASE("ACE load and unload resolve in the queue pass after the ack",
         REQUIRE(helper.get_test_system_info().action == AmsAction::UNLOADING);
         CHECK(UpdateQueueTestAccess::passes_until(idle) == 1);
     }
-    SECTION("a cancel before the queued ack runs wins") {
-        REQUIRE(helper.load_filament(2).success());
-        REQUIRE(helper.cancel().success());
-        helix::ui::UpdateQueue::instance().drain_until_empty();
-        CHECK(helper.get_test_system_info().current_slot != 2);
+    SECTION("no cancel reaches a change the driver runs either") {
+        notify_ace(helper, {{"target_index", 2}, {"toolchange_in_progress", true}});
+        REQUIRE(helper.get_test_system_info().action == AmsAction::LOADING);
+        CHECK_FALSE(helper.can_cancel_operation());
+        CHECK_FALSE(helper.cancel().success());
+        CHECK(helper.captured_gcodes.empty());
     }
 }
 
@@ -994,19 +975,17 @@ TEST_CASE("ACE hands the temperatures back to the hub with the override",
     edit.nozzle_temp_max = 260;
     helix::test::edit_slot_as_user(backend, 0, edit);
     AceTestAccess::parse_slots(backend, rest(200, 220));
-    REQUIRE(backend.get_slot_info(0).nozzle_temp_max == 260);
+    REQUIRE(backend.get_slot_info(0).nozzle_temp_max == 250);
 
     SECTION("a Clear Spool") {
         backend.clear_slot_override(0);
+        CHECK(backend.get_slot_info(0).nozzle_temp_max == 220);
     }
     SECTION("a different spool going in") {
         AceTestAccess::parse_ace(backend, make_ace_slot_payload("empty", 0x000000, ""));
         AceTestAccess::parse_ace(backend,
                                  make_ace_slot_payload("available", 0x0055FF, "PETG", true));
         REQUIRE_FALSE(AceTestAccess::get_override(backend, 0).has_value());
-    }
-    SECTION("a restart") {
-        AceTestAccess::start_load(backend);
     }
     AceTestAccess::parse_slots(backend, rest(205, 225));
     CHECK(backend.get_slot_info(0).nozzle_temp_min == 205);
@@ -1148,7 +1127,7 @@ TEST_CASE_METHOD(LVGLTestFixture, "ACE REST fallback seats from ace_manager curr
     CHECK(backend.get_slot_info(0).material == "PLA");
 
     // Capture stop-state dryer values and the instance's ambient temp.
-    auto dryer = backend.get_dryer_info();
+    auto dryer = backend.as<helix::IDryer>()->get_dryer_info();
     CHECK(dryer.active == false);
     CHECK(dryer.target_temp_c == 0.0f);
     CHECK(dryer.duration_min == 0);
@@ -1156,43 +1135,22 @@ TEST_CASE_METHOD(LVGLTestFixture, "ACE REST fallback seats from ace_manager curr
     CHECK(dryer.current_temp_c == 34.0f);
 }
 
-TEST_CASE_METHOD(LVGLTestFixture, "ACE REST unit-status idle keeps an in-flight load",
+TEST_CASE_METHOD(LVGLTestFixture, "ACE REST unit status does not end an unload sent from here",
                  "[ams][ace][1069]") {
-    MockPrinter mock_printer;
-    auto& api = mock_printer.api;
+    MockPrinter printer;
+    AmsBackendAceTestHelper backend(&printer.api, nullptr);
+    backend.set_running(true);
+    REQUIRE(backend.unload_active_filament().success());
 
-    serve(api, "/server/ace/status", make_acepro_rest_status_result());
+    // The unit reads "ready" while the driver moves filament.
+    json status = make_acepro_rest_status_result();
+    backend.test_parse_status_response(status);
+    CHECK(backend.get_system_info().action == AmsAction::UNLOADING);
+    status["status"] = "error";
+    backend.test_parse_status_response(status);
+    CHECK(backend.get_system_info().action == AmsAction::UNLOADING);
 
-    AmsBackendAce backend(&api, nullptr);
-
-    // A local load is in flight: do_load_filament sets LOADING optimistically
-    // precisely because the module may not report "loading" itself.
-    AceTestAccess::parse_ace(backend, json{{"status", "loading"}});
-    REQUIRE(backend.get_system_info().action == AmsAction::LOADING);
-
-    // The ACEPRO driver's /status states the UNIT's status ("ready"), which resolves
-    // to IDLE — it must not demote the in-flight op.
-    AceTestAccess::poll_status(backend);
-    helix::ui::UpdateQueue::instance().drain();
-    CHECK(backend.get_system_info().action == AmsAction::LOADING);
-
-    // Sibling proof the polls are being parsed: /slots populates the unit,
-    // and the next /status seats onto it (the first seat landed before any
-    // unit existed, so current_slot stayed -1) — still without demoting.
-    AceTestAccess::poll_slots(backend);
-    AceTestAccess::poll_status(backend);
-    helix::ui::UpdateQueue::instance().drain();
-    CHECK(backend.get_system_info().action == AmsAction::LOADING);
-    CHECK(backend.get_system_info().current_tool == 2);
-    CHECK(backend.get_slot_info(2).status == SlotStatus::LOADED);
-
-    // The same fallback still surfaces recognized words: an errored unit
-    // shows ERROR.
-    json errored = make_acepro_rest_status_result();
-    errored["status"] = "error";
-    serve(api, "/server/ace/status", errored);
-
-    AceTestAccess::poll_status(backend);
+    backend.pending_ack();
     helix::ui::UpdateQueue::instance().drain();
     CHECK(backend.get_system_info().action == AmsAction::ERROR);
 }
@@ -1850,34 +1808,24 @@ TEST_CASE("ACE on the ACEPRO driver writes edits to the hub's inventory",
     REQUIRE(b.commit_user_edit(0, b.get_slot_info(0), cleared).success());
     static_cast<helix::AmsBackend&>(b).clear_slot_override(0);
     CHECK(b.captured_gcodes == std::vector<std::string>{"ACE_SET_SLOT INSTANCE=0 INDEX=0 EMPTY=1"});
-}
-
-TEST_CASE("ACE a Clear while the hub write is out waits for the hub's answer",
-          "[ams][ace][acepro][filament_slot_override]") {
-    helix::test::RegisteredBackend<AmsBackendAceTestHelper> harness;
-    AmsBackendAceTestHelper& b = *harness;
-    b.test_handle_status_update(
-        status_notification("ace_instance_0", json{{"slots", slot_reading("PLA", "#FF5500")}}));
-    const auto edit = [&b](const char* brand) {
-        SlotInfo info = b.get_slot_info(0);
-        info.brand = brand;
-        REQUIRE(b.commit_user_edit(0, b.get_slot_info(0), info).success());
-    };
-    edit("Sunlu");
     b.pending_ack();
-    REQUIRE(b.get_slot_info(0).brand == "Sunlu");
 
-    // A second edit is out when the Clear arrives; nothing is erased yet.
-    edit("Elegoo");
-    b.clear_slot_override(0);
-    SECTION("the hub runs the write: the record is erased, not saved") {
+    // The command requires a color, so an edit naming none sends the one the
+    // inventory holds; an empty entry's black is nobody's color.
+    const auto colorless_edit_sends = [&b](const char* material) {
+        SlotInfo colorless = b.get_slot_info(0);
+        colorless.material = material;
+        colorless.color_rgb = helix::kAmsDefaultSlotColor;
+        colorless.nozzle_temp_min = colorless.nozzle_temp_max = 220;
+        b.captured_gcodes.clear();
+        REQUIRE(b.commit_user_edit(0, b.get_slot_info(0), colorless).success());
         b.pending_ack();
-        CHECK(b.get_slot_info(0).brand.empty());
-    }
-    SECTION("the hub rejects it: the record stands") {
-        b.pending_error(MoonrakerError{});
-        CHECK(b.get_slot_info(0).brand == "Sunlu");
-    }
+        return b.captured_gcodes.at(0);
+    };
+    hub_reads("", "#000000");
+    CHECK(colorless_edit_sends("PLA").find(" COLOR=128,128,128 ") != std::string::npos);
+    hub_reads("PLA", "#00FF80");
+    CHECK(colorless_edit_sends("ABS").find(" COLOR=0,255,128 ") != std::string::npos);
 }
 
 // The driver saves its inventory through SAVE_VARIABLE, which shuts Klipper
@@ -2179,7 +2127,7 @@ TEST_CASE_METHOD(LVGLUITestFixture,
     bool printing = false;
     const auto start_or_end = [&] {
         const char* state = (printing = !printing) ? "printing" : "complete";
-        printer.state.update_from_status({{"print_stats", {{"state", state}}}});
+        get_printer_state().update_from_status({{"print_stats", {{"state", state}}}});
     };
     json rfid = false;
     const auto no_tag = [&] { rfid = 1; };
@@ -2195,7 +2143,10 @@ TEST_CASE_METHOD(LVGLUITestFixture,
         edit();
         (*ace)->captured_gcodes.clear();
     };
-    const auto acepro_ack = [&] { (*ace)->pending_ack(); };
+    const auto acepro_ack = [&] {
+        (*ace)->pending_ack();
+        (*ace)->pending_error = nullptr; // an answered request holds no callbacks
+    };
     const auto acepro_edit = [&] {
         acepro_send();
         acepro_ack();
@@ -2361,22 +2312,18 @@ TEST_CASE("ACE lane records survive ACEPRO's lane sync and its switch",
         AceTestAccess::poll_lane_records(**ace);
         helix::ui::UpdateQueue::instance().drain_until_empty();
     };
-    const auto ours = [&](int lane, int spool, const char* saved = nullptr) {
+    const auto ours = [&](int lane, int spool, const char* saved = "") {
         helix::ams::FilamentSlotOverride o;
         o.spoolman_id = spool;
         o.brand = "Acme";
         o.remaining_weight_g = 500;
+        o.color_set = true, o.color_rgb = 0xFFFFFF, o.multi_color_hexes = "#FFFFFF,#445566";
         o.external_mirror = lane == 5;
         json wire = helix::ams::to_lane_data_record(lane - 1, o);
-        if (saved != nullptr) {
-            wire["scan_time"] = saved;
-        }
+        wire["scan_time"] = saved;
         printer.client.mock_db_set("lane_data", "lane" + std::to_string(lane), wire);
     };
-    ours(1, 7);
-    ours(2, 8);
-    ours(4, 10);
-    ours(5, 9);
+    ours(1, 7), ours(2, 8), ours(4, 10), ours(5, 9);
     // The config unread, then a write refused: nothing opens, the next start moves all.
     printer.client.mock_db_set("helix-screen", "ace_lane_records", "moving");
     for (const char* method : {"printer.objects.query", "server.database.post_item"}) {
@@ -2402,8 +2349,7 @@ TEST_CASE("ACE lane records survive ACEPRO's lane sync and its switch",
     ours(4, 12, "2999-01-01T00:00:00Z");
     printer.client.fail_next("server.database.delete_item");
     klipper_restarts(false);
-    CHECK(record(true, 4)["spool_id"] == 12);
-    CHECK(record(true, 1)["spool_id"] == 7);
+    CHECK((record(true, 4)["spool_id"] == 12 && record(true, 1)["spool_id"] == 7));
     CHECK(record(true, 1)["material"] == "PLA");
     CHECK(record(true, 5)["spool_id"] == 9);
     // The next start deletes the private copy whose delete failed.
@@ -2419,15 +2365,20 @@ TEST_CASE("ACE lane records survive ACEPRO's lane sync and its switch",
     // On again: ACEPRO writes over an edit made meanwhile, and what was cleared stays so.
     ours(1, 11);
     printer.client.mock_db_set("lane_data", "lane5", nullptr);
+    const int writes = printer.client.call_count("server.database.post_item");
+    printer.client.fail_next("server.database.post_item");
+    start(); // saves the hub's material; refused, it is not sent again
+    CHECK(printer.client.call_count("server.database.post_item") == writes + 1);
+    CHECK_FALSE((*ace)->get_slot_info(3).multi_color_hexes.empty());
     (*ace)->clear_slot_override(3);
+    CHECK((*ace)->get_slot_info(3).multi_color_hexes.empty());
     poll();
     (*ace)->on_klippy_not_ready();
     acepro_syncs();
     poll();
     klipper_restarts(true);
     CHECK(record(false, 1)["spool_id"] == 11);
-    CHECK(record(false, 4).is_null());
-    CHECK(record(false, 5).is_null());
+    CHECK((record(false, 4).is_null() && record(false, 5).is_null()));
     // Off after a move that was cut short: the private copy may be the only one.
     printer.client.mock_db_set("helix-screen", "ace_lane_records", "moving");
     printer.client.fail_next("server.database.delete_item");

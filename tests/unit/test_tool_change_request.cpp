@@ -21,7 +21,6 @@
 #include "printer_print_state.h"
 #include "printer_state.h"
 #include "safety_settings_manager.h"
-#include "spool_latch_gate.h"
 #include "tool_change_request.h"
 #include "tool_state.h"
 #include "toolchanger_addon.h"
@@ -30,7 +29,6 @@
 #include <vector>
 
 #include "../catch_amalgamated.hpp"
-#include "hv/json.hpp"
 
 using namespace helix;
 using helix::ui::ToolChangeVerdict;
@@ -76,7 +74,9 @@ class ParkingSnapmaker : public AmsBackendSnapmaker {
 
     std::vector<std::string> sent;
 
-    AmsError execute_gcode(const std::string& gcode) override {
+    AmsError execute_gcode(const std::string& gcode, helix::SharedCallback<void()> /*on_complete*/,
+                           helix::SharedCallback<void(const MoonrakerError&)> /*on_error*/,
+                           bool /*silent*/) override {
         sent.push_back(gcode);
         return AmsErrorHelper::success();
     }
@@ -259,14 +259,14 @@ TEST_CASE_METHOD(OfferFixture,
     if (changed == Changed::PrintStarted) {
         test::set_wire_state(state(), PrintJobState::PRINTING);
     } else if (changed == Changed::SystemPaused) {
-        rig.backend->report_action = AmsAction::PAUSED;
+        rig.backend->report_action(AmsAction::PAUSED);
         toast = "The filament system needs attention";
     } else {
-        rig.backend->report_action = AmsAction::LOADING;
+        rig.backend->report_action(AmsAction::LOADING);
         toast = ui::busy_refusal().user_msg;
     }
     test::answer_top_modal("btn_primary");
-    rig.backend->report_action = AmsAction::IDLE;
+    rig.backend->report_action(AmsAction::IDLE);
 
     CHECK(rig.backend->change_tool_calls == 0);
     CHECK(successes == 0);

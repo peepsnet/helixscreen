@@ -241,7 +241,7 @@ def nonShippableConfig = [
 // Deliberately narrow: every entry here has zero references from src/ or
 // include/. helixscreen.env, helixscreen.init and helixscreen-update.service
 // are NOT listed — they are named from translation units that Android does
-// compile (config.cpp, log_collector.cpp, update_checker.cpp), so dropping them
+// compile (config.cpp, log_collector.cpp, update_checker_install.cpp), so dropping them
 // would be a behaviour change rather than a packaging one.
 def hostOnlyConfig = [
     'helixscreen.service',              // systemd unit
@@ -261,10 +261,11 @@ def hostOnlyConfig = [
 // the same two out (RELEASE_ASSETS_EXCLUDE in mk/cross.mk).
 def mockOnlyAssets = ['test_gcodes', 'test_timelapse']
 
-// Font sources compiled into libmain.so (FONT_SOURCES in app/jni/CMakeLists.txt).
-// The app reads only the binary faces under fonts/cjk/ at runtime (CjkFontManager),
-// so the C arrays would be dead weight in the APK and in app storage.
-def compiledFontSources = 'fonts/*.c'
+// Assets the app never loads on any platform: compiled font sources, artwork sources,
+// test fixtures. Globs relative to assets/, in Gradle's own syntax.
+def platformsJson = file('../../assets/config/platforms.json')
+def unshippedAssets = new groovy.json.JsonSlurper().parse(platformsJson)
+    .unshipped_assets.keySet().findAll { it != '_comment' }
 
 // The app loads the compact translation packs (<lang>.hxtr) that
 // genTranslationPacks writes beside the XML, never the XML itself
@@ -327,7 +328,7 @@ task copyAssets(type: Copy, dependsOn: [genTranslationPacks, genThirdPartyNotice
     from('../../assets') {
         into 'assets'
         exclude mockOnlyAssets + mockOnlyAssets.collect { "${it}/**" }
-        exclude compiledFontSources
+        exclude unshippedAssets
     }
     from('../../config') {
         into 'config'

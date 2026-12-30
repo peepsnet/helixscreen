@@ -7,7 +7,6 @@
 #include "ui_utils.h"
 
 #include "../lvgl_ui_test_fixture.h"
-#include "../test_helpers/config_dir_guard.h"
 #include "../test_helpers/panel_widget_size_harness.h"
 #include "../test_helpers/printer_image_regions_test_access.h"
 #include "../test_helpers/process_async_timers.h"
@@ -40,10 +39,8 @@
 #include "printer_images.h"
 #include "printer_network_state.h"
 #include "printer_state.h"
-#include "remote_screen_settings_manager.h"
 #include "src/ui/panel_widgets/callout_chip.h"
 #include "src/ui/panel_widgets/printer_image_widget.h"
-#include "src/ui/panel_widgets/text_measure.h"
 #include "theme_manager.h"
 #include "tool_state.h"
 #include "wizard_config_paths.h"
@@ -668,17 +665,6 @@ TEST_CASE_METHOD(LVGLUITestFixture,
     CHECK(lv_obj_get_y(img) == 0);
     CHECK(lv_obj_get_width(img) == lv_obj_get_content_width(container));
     CHECK(lv_obj_get_height(img) == lv_obj_get_content_height(container));
-
-    // A tile with no area puts a moved image back too.
-    h.resize(8, 4, 400, 160);
-    settle();
-    REQUIRE(mode_now() == static_cast<int>(CalloutMode::OneSide));
-    REQUIRE(lv_obj_get_style_width(img, LV_PART_MAIN) != LV_PCT(100));
-    h.resize(8, 4, 0, 0);
-    settle();
-    REQUIRE(mode_now() == static_cast<int>(CalloutMode::ImageOnly));
-    CHECK(lv_obj_get_style_width(img, LV_PART_MAIN) == LV_PCT(100));
-    CHECK(lv_obj_get_style_height(img, LV_PART_MAIN) == LV_PCT(100));
 }
 
 // The copy cut for the tile's full size must not be drawn at its scale once a

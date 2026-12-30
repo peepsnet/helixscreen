@@ -8,7 +8,6 @@
 
 #include "ui_ams_edit_overlay.h"
 #include "ui_nav_manager.h"
-#include "ui_obj_flags.h"
 
 #include "../lvgl_ui_test_fixture.h"
 #include "ams_backend_mock.h"
@@ -30,7 +29,6 @@
 #include <vector>
 
 #include "../catch_amalgamated.hpp"
-#include "hv/json.hpp"
 
 using namespace helix;
 using namespace helix::ui;
@@ -351,6 +349,13 @@ class AmsEditOverlayViewTestAccess {
     }
     void call_open_color_page() {
         overlay_.open_color_page();
+    }
+    void call_color_chip(int index) {
+        overlay_.handle_color_chip(index);
+    }
+    /// The filament record Save would file the spool under, 0 for none.
+    int saved_filament_id() {
+        return overlay_.change_from_form(SpoolOp::Edit).chosen_filament_id;
     }
     /// The color row's shown swatches after the spool's dots, in order.
     std::vector<lv_obj_t*> row_swatches() {

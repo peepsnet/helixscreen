@@ -3,12 +3,17 @@
 
 #include "system/child_process.h"
 
+#if !defined(ESP_PLATFORM)
+#include "cloexec_pipe.h"
+#endif
+
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
 #include <pthread.h>
+#include <string>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <thread>
@@ -258,7 +263,7 @@ int ChildWaitResult::exit_code() const {
 
 namespace {
 
-enum class Poll { Running, Reaped, Failed };
+enum class Poll { Running, Exited, Reaped, Failed };
 
 Poll poll_once(pid_t pid, ChildWaitResult& result) {
     for (;;) {
@@ -276,6 +281,22 @@ Poll poll_once(pid_t pid, ChildWaitResult& result) {
         result.wait_errno = errno;
         return Poll::Failed;
     }
+}
+
+/// poll_once() that leaves an exited child for waitpid() to reap (Exited).
+Poll peek_once(pid_t pid, ChildWaitResult& result) {
+#if defined(ESP_PLATFORM)
+    return poll_once(pid, result);
+#else
+    siginfo_t info{};
+    while (::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) != 0) {
+        if (errno != EINTR) {
+            result.wait_errno = errno;
+            return Poll::Failed;
+        }
+    }
+    return info.si_pid == pid ? Poll::Exited : Poll::Running;
+#endif
 }
 
 } // namespace
@@ -305,7 +326,7 @@ ChildWaitResult wait_for_exit(pid_t pid, std::chrono::milliseconds timeout,
 ChildWaitResult terminate_and_reap(pid_t pid, std::chrono::steady_clock::time_point deadline,
                                    std::chrono::milliseconds term_grace,
                                    std::chrono::milliseconds poll_interval,
-                                   const std::function<bool()>& on_poll) {
+                                   const std::function<bool()>& on_poll, bool end_group) {
     ChildWaitResult result;
 
     for (;;) {
@@ -330,13 +351,27 @@ ChildWaitResult terminate_and_reap(pid_t pid, std::chrono::steady_clock::time_po
         std::this_thread::sleep_for(poll_interval);
     }
 
-    ::kill(pid, SIGTERM);
+    const auto signal_child = [&](int sig) {
+        // The group exists once the child has run setsid(); until then the
+        // child is alone.
+        if (!end_group || ::kill(-pid, sig) != 0) {
+            ::kill(pid, sig);
+        }
+    };
+    signal_child(SIGTERM);
+    bool exited = false;
     const auto grace_end = std::chrono::steady_clock::now() + term_grace;
     for (;;) {
         if (on_poll) {
             on_poll();
         }
-        const Poll state = poll_once(pid, result);
+        // An exited leader stays unreaped until the SIGKILL below: it keeps its
+        // pid, so the group id cannot pass to an unrelated process.
+        const Poll state = end_group ? peek_once(pid, result) : poll_once(pid, result);
+        if (state == Poll::Exited) {
+            exited = true;
+            break;
+        }
         if (state != Poll::Running) {
             return result;
         }
@@ -346,8 +381,8 @@ ChildWaitResult terminate_and_reap(pid_t pid, std::chrono::steady_clock::time_po
         std::this_thread::sleep_for(poll_interval);
     }
 
-    ::kill(pid, SIGKILL);
-    result.killed = true;
+    signal_child(SIGKILL);
+    result.killed = !exited;
     while (::waitpid(pid, &result.status, 0) < 0) {
         if (errno != EINTR) {
             result.wait_errno = errno;
@@ -355,6 +390,101 @@ ChildWaitResult terminate_and_reap(pid_t pid, std::chrono::steady_clock::time_po
         }
     }
     result.reaped = true;
+    return result;
+}
+
+int ChildCapture::exit_code() const {
+    return started && wait.outcome == ChildWaitOutcome::Exited ? wait.exit_code() : -1;
+}
+
+ChildCapture run_child_capture(const std::vector<std::string>& argv,
+                               std::chrono::milliseconds timeout, const CaptureOptions& options) {
+    ChildCapture result;
+#if defined(ESP_PLATFORM)
+    (void)argv;
+    (void)timeout;
+    (void)options;
+    result.start_errno = ENOSYS;
+#else
+    if (argv.empty()) {
+        result.start_errno = EINVAL;
+        return result;
+    }
+    ChildEnvironment own_env;
+    ChildEnvironment* env = options.env;
+    if (env == nullptr) {
+        own_env = ChildEnvironment::snapshot();
+        own_env.ensure_path();
+        env = &own_env;
+    }
+    const std::string program = env->find_program(argv.front());
+    if (program.empty()) {
+        result.start_errno = ENOENT;
+        return result;
+    }
+    std::vector<const char*> args;
+    args.reserve(argv.size() + 1);
+    for (const auto& arg : argv) {
+        args.push_back(arg.c_str());
+    }
+    args.push_back(nullptr);
+
+    int fds[2] = {-1, -1};
+    const bool capture = options.capture_stdout || options.capture_stderr;
+    if (capture && !open_cloexec_pipe(fds)) {
+        result.start_errno = errno;
+        return result;
+    }
+    ChildIo io;
+    io.stdout_fd = options.capture_stdout ? fds[1] : -1;
+    io.stderr_fd = options.capture_stderr ? fds[1] : -1;
+    ChildOptions child_options;
+    child_options.new_session = options.end_group;
+    const pid_t pid = spawn_child(program.c_str(), args.data(), env->envp(), io, child_options);
+    const int spawn_errno = errno;
+    if (capture) {
+        close(fds[1]); // the child holds its own copy
+    }
+    if (pid < 0) {
+        if (capture) {
+            close(fds[0]);
+        }
+        result.start_errno = spawn_errno;
+        return result;
+    }
+    result.started = true;
+
+    // Nonblocking and drained on every poll: a full pipe never stalls the child,
+    // and a grandchild that keeps the pipe open never stalls the caller.
+    if (capture) {
+        fcntl(fds[0], F_SETFL, O_NONBLOCK);
+    }
+    const auto drain = [&] {
+        char buf[512];
+        while (capture) {
+            const ssize_t n = read(fds[0], buf, sizeof(buf));
+            if (n > 0) {
+                const size_t room = options.max_output - result.output.size();
+                result.output.append(buf, std::min(static_cast<size_t>(n), room));
+            } else if (n == 0 || errno != EINTR) {
+                break;
+            }
+        }
+    };
+    const auto deadline = timeout == kNoChildTimeout ? std::chrono::steady_clock::time_point::max()
+                                                     : std::chrono::steady_clock::now() + timeout;
+    result.wait = terminate_and_reap(
+        pid, deadline, options.term_grace, options.poll_interval,
+        [&] {
+            drain();
+            return !options.keep_waiting || options.keep_waiting();
+        },
+        options.end_group);
+    drain();
+    if (capture) {
+        close(fds[0]);
+    }
+#endif
     return result;
 }
 

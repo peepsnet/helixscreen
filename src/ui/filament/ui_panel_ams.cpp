@@ -308,20 +308,6 @@ void AmsPanel::init_subjects() {
             spdlog::debug("[AmsPanel] Current slot changed: {}", slot);
             self->update_current_slot_highlight(slot);
             self->update_path_canvas_from_backend();
-
-            // Auto-set active Spoolman spool when slot becomes active, unless
-            // something else switches it (spool_to_activate()).
-            const int spool =
-                self->api_ ? spool_to_activate(AmsState::instance().get_backend(), slot) : 0;
-            if (spool > 0) {
-                spdlog::info("[AmsPanel] Slot {} has Spoolman ID {}, setting as active spool", slot,
-                             spool);
-                self->api_->spoolman().set_active_spool(
-                    spool, []() { spdlog::debug("[AmsPanel] Active spool set successfully"); },
-                    [](const MoonrakerError& err) {
-                        spdlog::warn("[AmsPanel] Failed to set active spool: {}", err.message);
-                    });
-            }
         },
         AmsState::instance().get_subjects_lifetime());
 
@@ -512,6 +498,8 @@ void AmsPanel::apply_action(int action_int, int prev_action) {
         ui_filament_path_canvas_set_heat_active(path_canvas_, heating);
         // An operation can end with no segment change to repaint the path.
         ui_filament_path_canvas_set_action(path_canvas_, action_int);
+        // With no lane seated the route follows the lane being worked, so it ends with the action.
+        update_path_canvas_from_backend();
     }
 
     // Error modal (panel-specific)
@@ -792,7 +780,7 @@ void AmsPanel::setup_slots() {
 
 bool AmsPanel::drawings_changed(const AmsSystemInfo& info) const {
     return helix::ui::unit_art_effective_picks(info) != laid_out_drawings_ ||
-           helix::ui::lane_tools_layout_key(info) != laid_out_lane_tools_;
+           helix::ui::lane_labels_layout_key(info) != laid_out_lane_labels_;
 }
 
 void AmsPanel::create_slots(int count) {
@@ -805,12 +793,12 @@ void AmsPanel::create_slots(int count) {
 
     if (const auto info = AmsState::instance().system_info()) {
         laid_out_drawings_ = helix::ui::unit_art_effective_picks(*info);
-        // A lane's badge changing width changes how many rows the labels take, which sizes
-        // the drawing: sized from nothing, as a fresh open is.
-        if (const std::string tools = helix::ui::lane_tools_layout_key(*info);
-            tools != laid_out_lane_tools_) {
+        // What the labels carry changes how many rows they take and how tall, which sizes the
+        // drawing: sized from nothing, as a fresh open is.
+        if (const std::string labels = helix::ui::lane_labels_layout_key(*info);
+            labels != laid_out_lane_labels_) {
             helix::ui::ams_detail_layout::forget_layout_memory();
-            laid_out_lane_tools_ = tools;
+            laid_out_lane_labels_ = labels;
         }
     }
     auto result = ams_detail_create_slots(detail_widgets_, slot_widgets_, kMaxVisibleSlots,

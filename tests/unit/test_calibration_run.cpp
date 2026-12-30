@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "ui_calibration_result.h"
-#include "ui_calibration_time.h"
 
 #include "../lvgl_test_fixture.h"
 #include "calibration_catalog.h"
@@ -23,7 +22,6 @@
 #include <vector>
 
 #include "../catch_amalgamated.hpp"
-#include "hv/json.hpp"
 
 using namespace helix::calibration;
 using helix::ZOffsetCalibrationStrategy;
@@ -441,7 +439,8 @@ TEST_CASE("a firmware-managed Z offset is set, and restored, by one command",
           "SET_GCODE_OFFSET Z=-1.245");
 
     helix::PrinterDiscovery persisting;
-    persisting.parse_objects(nlohmann::json::array({"gcode_macro SAVE_ZMOD_DATA"}));
+    persisting.parse_objects(
+        nlohmann::json::array({"gcode_macro SAVE_ZMOD_DATA", "gcode_macro _TEST_POINT"}));
     const std::string clear = helix::zoffset::stale_probe_delta_clear_gcode(persisting);
     REQUIRE_FALSE(clear.empty());
     CHECK(helix::zoffset::firmware_managed_offset_gcode(0.05, persisting, false, true) ==

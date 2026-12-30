@@ -28,6 +28,7 @@
 #include "printer_print_state.h"
 #include "printer_state.h"
 #include "test_helpers/backend_harness.h"
+#include "test_helpers/held_clear_test_access.h"
 #include "test_helpers/registered_backend.h"
 #include "test_helpers/seeded_override.h"
 #include "tool_state.h"
@@ -37,7 +38,6 @@
 #include <memory>
 #include <set>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
 #include "../catch_amalgamated.hpp"
@@ -106,6 +106,14 @@ class CapturingMultiAce : public helix::test::StartedBackend<AmsBackendMultiAce>
         last_ok = std::move(on_complete);
         last_error = std::move(on_error);
         return AmsErrorHelper::success();
+    }
+
+    /// A batch asks for a longer answer than execute_gcode() waits.
+    AmsError send_job(const JobPlan& plan, helix::SharedCallback<void()> ran,
+                      helix::SharedCallback<void(const MoonrakerError&)> failed,
+                      helix::SharedCallback<void(const MoonrakerError&)> /*not_sent*/,
+                      helix::SharedCallback<bool()> /*still_wanted*/) override {
+        return execute_gcode(plan.gcode, std::move(ran), std::move(failed), true);
     }
 
     /// The firmware's answer to the last command, delivered as the base
@@ -403,7 +411,7 @@ TEST_CASE_METHOD(MultiAceFixture, "api_version 2 and normal mode behave as plain
     SECTION("no frame yet") {
         CapturingMultiAce b;
         CHECK(b.get_system_info().units.size() == 1);
-        CHECK_FALSE(b.get_dryer_info(1).supported);
+        CHECK_FALSE(b.as<helix::IDryer>()->get_dryer_info(1).supported);
     }
 }
 
@@ -586,12 +594,14 @@ TEST_CASE_METHOD(MultiAceFixture, "load into an occupied head unloads first", "[
         CHECK(b.sent.size() == 1);
     }
     SECTION("another filament op drops the load") {
+        b.answer_ok();
         REQUIRE(b.unload_filament(1).success());
         b.frame(json{{"ace", {{"head_source", json::object()}}}});
         REQUIRE(b.sent.size() == 2);
         CHECK(b.sent[1] == "ACE_UNLOAD_HEAD HEAD=1");
     }
     SECTION("a tool change drops the load") {
+        b.answer_ok();
         REQUIRE(b.change_tool(1).success());
         b.frame(json{{"ace", {{"head_source", json::object()}}}});
         REQUIRE(b.sent.size() == 2);
@@ -715,32 +725,30 @@ TEST_CASE_METHOD(MultiAceFixture, "batch load runs the single-load checks per he
 
 TEST_CASE_METHOD(MultiAceFixture, "dry targets the unit", "[multiace]") {
     CapturingMultiAce b;
-    b.frame(ace_frame("head_mode_4ace.json"));
+    json ace = ace_frame("head_mode_4ace.json");
+    b.frame(ace);
+    helix::IDryer& dryer = *b.as<helix::IDryer>();
 
-    CHECK_FALSE(b.get_dryer_info(0).supported);
-    const DryerInfo idle = b.get_dryer_info(2);
-    CHECK(idle.supported);
-    CHECK(idle.max_temp_c == 55.0f);
-    CHECK(b.get_dryer_info(4).active);
+    CHECK_FALSE(dryer.get_dryer_info(0).supported);
+    CHECK_FALSE(dryer.start_drying(45.0f, 240, -1, 0).success());
+    CHECK(dryer.get_dryer_info(2).supported);
+    CHECK_FALSE(dryer.get_dryer_info(2).active);
+    CHECK(dryer.get_dryer_info(4).active);
 
-    REQUIRE(b.start_drying(45.0f, 240, -1, 2).success());
-    REQUIRE(b.stop_drying(2).success());
+    REQUIRE(dryer.start_drying(45.0f, 240, -1, 2).success());
+    REQUIRE(dryer.stop_drying(2).success());
     REQUIRE(b.sent.size() == 2);
     CHECK(b.sent[0] == "ACE_DRY ACE=1 TEMP=45 DURATION=240");
     CHECK(b.sent[1] == "ACE_STOP_DRYING ACE=1");
 
-    b.sent.clear();
-    // The ACE Pro's range is shared with the ACE backend.
-    CHECK_FALSE(b.start_drying(70.0f, 240, -1, 2).success());
-    CHECK_FALSE(b.start_drying(45.0f, 240, -1, 0).success());
-    CHECK(b.sent.empty());
-
-    // Unit 4 is drying at 45C with 180 of 240 minutes left: a temperature
-    // change restarts on what is left.
-    REQUIRE(b.update_drying(50.0f, -1, -1, 4).success());
-    REQUIRE(b.sent.size() == 2);
-    CHECK(b.sent[0] == "ACE_STOP_DRYING ACE=3");
-    CHECK(b.sent[1] == "ACE_DRY ACE=3 TEMP=50 DURATION=180");
+    // A unit out of reach states nothing of its dryer, which may still be heating.
+    ace["ace"]["aces"][3]["dryer_status"] = json::object();
+    b.frame(ace);
+    CHECK(dryer.get_dryer_info(4).active);
+    REQUIRE(dryer.stop_drying(4).success());
+    CHECK(dryer.get_dryer_info(4).active);
+    b.last_ok();
+    CHECK_FALSE(dryer.get_dryer_info(4).active);
 }
 
 // Errors
@@ -1157,7 +1165,8 @@ TEST_CASE_METHOD(MultiAceFixture, "a bay edit lives until the spool changes or i
 
     for (const bool through_empty : {false, true}) {
         CAPTURE(through_empty);
-        helix::test::RegisteredBackend<CapturingMultiAce> reg;
+        MockPrinter printer;
+        helix::test::RegisteredBackend<CapturingMultiAce> reg(&printer.api);
         CapturingMultiAce& b = *reg;
         b.frame(ace_frame("head_mode_4ace.json"));
         REQUIRE(b.get_slot_info(bay).material == "PLA");
@@ -1189,6 +1198,7 @@ TEST_CASE_METHOD(MultiAceFixture, "a bay edit lives until the spool changes or i
         respooled["ace"]["aces"][1]["slots"][0]["brand"] = "Anycubic";
         respooled["ace"]["aces"][1]["slots"][0]["color"] = json::array({0, 128, 0});
         b.frame(respooled);
+        helix::HeldClearTestAccess::pass_delay(b);
         const SlotInfo after = b.get_slot_info(bay);
         CHECK(after.material == "PLA");
         CHECK(after.color_rgb == 0x008000u);
@@ -1206,14 +1216,8 @@ TEST_CASE_METHOD(MultiAceFixture, "a bay edit lives until the spool changes or i
     edit_bay(b);
 
     const SlotInfo original = b.get_slot_info(bay);
-    SlotInfo cleared = original;
-    cleared.material.clear();
-    cleared.color_rgb = kAmsDefaultSlotColor;
-    cleared.color_name.clear();
-    cleared.brand.clear();
-    cleared.spool_name.clear();
-    cleared.clear_spoolman_link();
-    REQUIRE(b.commit_user_edit(bay, original, cleared).success());
+    REQUIRE(
+        b.commit_user_edit(bay, original, helix::test::funnel_cleared_copy(original)).success());
     b.clear_slot_override(bay);
 
     // The bay reads the engine's word again; what only the user supplied is gone.

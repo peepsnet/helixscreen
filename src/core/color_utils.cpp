@@ -3,6 +3,8 @@
 
 #include "color_utils.h"
 
+#include "core/text_io.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -81,14 +83,38 @@ constexpr std::array<std::string_view, 4> kSaturationNames = {"Grayish", "Muted"
 enum Lightness { kDark, kDeep, kMedium, kLight, kPale };
 constexpr std::array<std::string_view, 5> kLightnessNames = {"Dark", "Deep", "Medium", "Light",
                                                              "Pale"};
+constexpr int kWhiteSpread = 10;
+// A see-through filament this pale, with this little spread, is clear: natural and
+// blue-tinted ones record a tint (0xF5F5DC, 0xE8E8FF) nobody would name.
+constexpr int kClearSpread = 25;
+constexpr float kClearLightness = 80.0f;
+constexpr std::string_view kClear = "Clear";
+constexpr std::string_view kTranslucentPrefix = "Translucent ";
 constexpr std::string_view kWhite = "White";
 constexpr std::string_view kBlack = "Black";
 constexpr std::string_view kDeepBlack = "Deep Black";
 constexpr std::string_view kGray = "Gray";
 
+// Special preset names that don't follow standard color naming
+static const struct {
+    uint32_t hex;
+    const char* name;
+} SPECIAL_COLOR_NAMES[] = {
+    {0xD4AF37, "Gold"},   {0xCD7F32, "Bronze"},   {0x8B4513, "Wood"},         {0xE8E8FF, "Clear"},
+    {0xC0C0C0, "Silver"}, {0xE0D5C7, "Marble"},   {0xFF7043, "Coral"},        {0x1A237E, "Navy"},
+    {0xBCAAA4, "Taupe"},  {0x7A1E2C, "Burgundy"}, {0x1B5E20, "Forest Green"},
+};
+
 template <size_t N>
 bool names_one_of(std::string_view word, const std::array<std::string_view, N>& names) {
     return std::find(names.begin(), names.end(), word) != names.end();
+}
+
+int channel_spread(uint32_t rgb) {
+    const int r = (rgb >> 16) & 0xFF;
+    const int g = (rgb >> 8) & 0xFF;
+    const int b = rgb & 0xFF;
+    return std::max({r, g, b}) - std::min({r, g, b});
 }
 
 } // namespace
@@ -149,11 +175,15 @@ std::string describe_color(uint32_t rgb) {
 
     std::string color_name;
 
+    // HSL saturation blows up near white (0xF4FAFC is 57% saturated), so the spread
+    // of the channels says whether a hue shows there.
+    const int spread = channel_spread(rgb);
+
     // Special cases: white, black, gray
     // Below ~8% lightness no hue is perceptible at any saturation; up to ~18% a
     // near-neutral still reads as black, and below ~4.5% a neutral is "Deep Black".
-    // Near-white mirrors the black band.
-    if ((l > 98.0f) || (s < 25.0f && l >= 94.0f)) {
+    // Near-white with a spread too small to see is white.
+    if ((l > 98.0f) || (l >= 94.0f && spread <= kWhiteSpread)) {
         return std::string(kWhite);
     } else if (s < 25.0f && l < 4.5f) {
         return std::string(kDeepBlack);
@@ -188,6 +218,13 @@ std::string describe_color(uint32_t rgb) {
 }
 
 bool is_derived_color_name(std::string_view name) {
+    // "Clear" is not one: people and brands store it themselves.
+    if (name.substr(0, kTranslucentPrefix.size()) == kTranslucentPrefix) {
+        const std::string_view rest = name.substr(kTranslucentPrefix.size());
+        return std::any_of(std::begin(SPECIAL_COLOR_NAMES), std::end(SPECIAL_COLOR_NAMES),
+                           [rest](const auto& entry) { return rest == entry.name; }) ||
+               is_derived_color_name(rest);
+    }
     if (name == kWhite || name == kBlack || name == kDeepBlack)
         return true;
     // The rest is "[Lightness] [Saturation] Hue" or "[Lightness] Gray", one
@@ -330,23 +367,107 @@ std::string color_to_hex_string(uint32_t rgb) {
     return std::string(buf);
 }
 
-// Special preset names that don't follow standard color naming
-static const struct {
-    uint32_t hex;
-    const char* name;
-} SPECIAL_COLOR_NAMES[] = {
-    {0xD4AF37, "Gold"},   {0xCD7F32, "Bronze"},   {0x8B4513, "Wood"},         {0xE8E8FF, "Clear"},
-    {0xC0C0C0, "Silver"}, {0xE0D5C7, "Marble"},   {0xFF7043, "Coral"},        {0x1A237E, "Navy"},
-    {0xBCAAA4, "Taupe"},  {0x7A1E2C, "Burgundy"}, {0x1B5E20, "Forest Green"},
-};
-
-std::string get_color_name_from_hex(uint32_t rgb) {
+static std::string opaque_color_name(uint32_t rgb) {
     for (const auto& entry : SPECIAL_COLOR_NAMES) {
         if (entry.hex == rgb) {
             return entry.name;
         }
     }
     return helix::describe_color(rgb);
+}
+
+std::string get_color_name_from_hex(uint32_t rgb, bool translucent) {
+    std::string name = opaque_color_name(rgb);
+    if (!translucent) {
+        return name;
+    }
+    float h, s, l;
+    rgb_to_hsl(rgb, h, s, l);
+    if (l >= kClearLightness && channel_spread(rgb) <= kClearSpread) {
+        return std::string(kClear);
+    }
+    // Shade words say how an opaque color looks; what shows through changes that.
+    for (size_t space = name.find(' '); space != std::string::npos; space = name.find(' ')) {
+        const std::string_view word = std::string_view(name).substr(0, space);
+        if (!names_one_of(word, kLightnessNames) && !names_one_of(word, kSaturationNames)) {
+            break;
+        }
+        name.erase(0, space + 1);
+    }
+    return std::string(kTranslucentPrefix) + name;
+}
+
+bool mentions_color(std::string_view text) {
+    // Color words in filament names that no hex is described as, in the languages brands
+    // print on their spools.
+    static constexpr std::string_view kProductColors[] = {
+        "grey",     "brown",   "violet", "turquoise",   "beige",   "ivory",  "cream",    "copper",
+        "charcoal", "natural", "olive",  "tan",         "rose",    "khaki",  "lavender", "mint",
+        "maroon",   "peach",   "salmon", "transparent", "schwarz", "weiß",   "weiss",    "rot",
+        "grün",     "blau",    "gelb",   "grau",        "braun",   "silber", "lila",     "rosa",
+        "violett",  "türkis",  "noir",   "blanc",       "rouge",   "bleu",   "vert",     "jaune",
+        "gris",     "negro",   "blanco", "rojo",        "azul",    "verde",  "amarillo", "nero",
+        "bianco",   "rosso"};
+    // A longer color also ends joined words ("Skyblue"); "red" and "tan" end too many others.
+    constexpr size_t kMinJoined = 4;
+    const auto is_color = [](std::string_view word) {
+        const auto same = [word](std::string_view name) {
+            return name.size() >= kMinJoined ? text_io::ends_with_ignore_case(word, name)
+                                             : text_io::equals_ignore_case(word, name);
+        };
+        return std::any_of(kHueNames.begin(), kHueNames.end(), same) || same(kWhite) ||
+               same(kBlack) || same(kGray) ||
+               std::any_of(std::begin(kProductColors), std::end(kProductColors), same) ||
+               std::any_of(std::begin(SPECIAL_COLOR_NAMES), std::end(SPECIAL_COLOR_NAMES),
+                           [&same](const auto& entry) { return same(entry.name); });
+    };
+    const auto in_word = [](char c) {
+        const auto byte = static_cast<unsigned char>(c);
+        return byte >= 0x80 || std::isalpha(byte) != 0;
+    };
+    for (size_t i = 0; i < text.size();) {
+        size_t end = i;
+        while (end < text.size() && in_word(text[end])) {
+            ++end;
+        }
+        if (end > i && is_color(text.substr(i, end - i))) {
+            return true;
+        }
+        i = end + 1;
+    }
+    return false;
+}
+
+std::string without_color_words(std::string_view text) {
+    std::vector<std::string_view> kept;
+    const auto is_shade = [](std::string_view word) {
+        return std::any_of(kLightnessNames.begin(), kLightnessNames.end(),
+                           [word](std::string_view shade) {
+                               return text_io::equals_ignore_case(word, shade);
+                           }) ||
+               text_io::equals_ignore_case(word, "Translucent");
+    };
+    constexpr std::string_view kSpace = " \t";
+    for (size_t i = text.find_first_not_of(kSpace); i != std::string_view::npos;) {
+        const size_t end = std::min(text.find_first_of(kSpace, i), text.size());
+        const std::string_view word = text.substr(i, end - i);
+        // Hues too, but in a product's name they say what it is made of.
+        const bool material = text_io::equals_ignore_case(word, "Wood") ||
+                              text_io::equals_ignore_case(word, "Marble");
+        if (!material && mentions_color(word)) {
+            while (!kept.empty() && is_shade(kept.back())) {
+                kept.pop_back();
+            }
+        } else {
+            kept.push_back(word);
+        }
+        i = text.find_first_not_of(kSpace, end);
+    }
+    std::string out;
+    for (const std::string_view word : kept) {
+        out.append(out.empty() ? "" : " ").append(word);
+    }
+    return out;
 }
 
 } // namespace helix

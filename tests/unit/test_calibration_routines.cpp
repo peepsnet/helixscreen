@@ -1,12 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/**
- * @file test_calibration_routines.cpp
- * @brief Firmware calibration routines: which printers offer which, what each
- *        sends, and ScriptedStep running them (prompts, waits, power cycles,
- *        aborts, resume).
- */
-
 #include "ui_calibration_routine_overlay.h"
 #include "ui_modal.h"
 #include "ui_nav_manager.h"
@@ -70,6 +63,11 @@ PrinterDiscovery printer_with(json objects, bool kalico) {
     return hw;
 }
 
+PrinterDiscovery m1d(const char* macro = "gcode_macro _INPUT_SHAPER") {
+    return printer_with({"nozzle_changer", "flexible_extruder", "heater_generic Nozzle_1", macro},
+                        false);
+}
+
 std::vector<std::string> variant_labels(const Routine& r) {
     std::vector<std::string> out;
     for (const auto& v : r.variants) {
@@ -115,6 +113,7 @@ TEST_CASE("routines: each printer is offered what its hardware and firmware can 
          printer_with({"motor_control", "box", "stepper_z"}, true),
          {motor, extruder, "cutter"},
          {"X motor", "Y motor"}},
+        {"Sovol M1D", m1d(), {"input_shaper"}, {}},
         {"PRTouch alone", printer_with({"motor_control", "prtouch"}, true), {motor, extruder}, {}},
     };
     for (const Row& row : rows) {
@@ -143,6 +142,21 @@ TEST_CASE("routines: the Kalico K2's nozzle touch sets Z in mixed mode, not Cart
     // Cartographer mode: the Cartographer does both, so its own touch setup decides.
     CHECK_FALSE(helix::sensors::touch_z::firmware_touch_sets_z(
         from_capture("creality_k2_plus_jacobean_cartographer", true)));
+}
+
+// Each carriage has its own sensor and saved shapers, which the app's X/Y test mixes up.
+TEST_CASE("routines: the M1D's input shaper step is the firmware's routine or absent",
+          "[calibration_routines][input_shaper]") {
+    for (const auto& hw : {m1d(), m1d("gcode_macro T0")}) {
+        CatalogInputs in;
+        in.has_accelerometer = true;
+        in.firmware_measures_shapers = firmware_measures_shapers(hw);
+        in.routines = available_routine_ids(hw);
+        for (const StepInfo& s : applicable_steps(in)) {
+            CHECK((s.id != std::string("input_shaper") ||
+                   (s.kind == StepKind::Firmware && !in.routines.empty())));
+        }
+    }
 }
 
 namespace {
@@ -498,6 +512,34 @@ TEST_CASE_METHOD(RoutineFixture, "scripted: an overdue command fails on an error
     REQUIRE(outcome);
     CHECK(outcome->kind == StepOutcome::Kind::Failed);
     CHECK(api.listeners.empty());
+}
+
+TEST_CASE_METHOD(RoutineFixture, "scripted: a shaper test is saved only after it was seen to end",
+                 "[calibration_routines][input_shaper]") {
+    const std::string way = GENERATE("clean", "error line", "lost with the link", "a print began");
+    CAPTURE(way);
+    api.hold = true;
+    run(*find_routine(m1d(), "input_shaper"), 0);
+    REQUIRE(api.held_gcodes() == std::vector<std::string>{"_INPUT_SHAPER"});
+    host.print_holds = way == "a print began";
+    if (way == "error line") {
+        console(client, "!! No active tool");
+    } else if (way == "lost with the link") {
+        MoonrakerError lost;
+        lost.type = MoonrakerErrorType::CONNECTION_LOST;
+        api.held[0].err(lost);
+        settle();
+        REQUIRE(host.reconnected);
+        host.reconnected();
+        settle();
+        REQUIRE(api.held.back().gcode == "M400");
+    }
+    api.held.back().ok();
+    settle();
+    const auto sent = api.held_gcodes();
+    const bool saved = std::find(sent.begin(), sent.end(), "SAVE_CONFIG") != sent.end();
+    CHECK(saved == (way == "clean"));
+    CHECK(outcome.has_value() == !saved);
 }
 
 TEST_CASE("history: a malformed resume point is dropped, not half-read", "[calibration_routines]") {

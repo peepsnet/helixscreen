@@ -23,6 +23,7 @@
 #include "ams_lane_move.h"
 #include "ams_lane_nouns.h"
 #include "ams_lane_recovery.h"
+#include "ams_rfid_scan.h"
 #include "ams_state.h"
 #include "ams_types.h"
 #include "app_globals.h"
@@ -93,6 +94,7 @@ HELIX_PSRAM_BSS char AmsContextMenu::slot_bypass_text_buf_[64];
 HELIX_PSRAM_BSS helix::Subject AmsContextMenu::slot_gate_check_subject_;
 HELIX_PSRAM_BSS helix::Subject AmsContextMenu::slot_load_measured_subject_;
 HELIX_PSRAM_BSS helix::Subject AmsContextMenu::slot_eject_shown_subject_;
+HELIX_PSRAM_BSS helix::Subject AmsContextMenu::slot_scan_rfid_subject_;
 HELIX_PSRAM_BSS helix::Subject AmsContextMenu::slot_clear_shown_subject_;
 HELIX_PSRAM_BSS helix::Subject AmsContextMenu::slot_spoolman_shown_subject_;
 HELIX_PSRAM_BSS helix::Subject AmsContextMenu::slot_scan_qr_shown_subject_;
@@ -143,6 +145,7 @@ void AmsContextMenu::init_subjects() {
         UI_MANAGED_SUBJECT_INT(slot_load_measured_subject_, 0, "ams_slot_load_measured",
                                s_subjects);
         UI_MANAGED_SUBJECT_INT(slot_eject_shown_subject_, 0, "ams_slot_eject_shown", s_subjects);
+        UI_MANAGED_SUBJECT_INT(slot_scan_rfid_subject_, 0, "ams_slot_scan_rfid", s_subjects);
         UI_MANAGED_SUBJECT_INT(slot_clear_shown_subject_, 0, "ams_slot_clear_shown", s_subjects);
         UI_MANAGED_SUBJECT_INT(slot_spoolman_shown_subject_, 0, "ams_slot_spoolman_shown",
                                s_subjects);
@@ -288,6 +291,7 @@ void AmsContextMenu::on_created(lv_obj_t* menu_obj) {
     lv_subject_set_int(&slot_gate_check_subject_, 0);
     lv_subject_set_int(&slot_load_measured_subject_, 0);
     lv_subject_set_int(&slot_eject_shown_subject_, 0);
+    lv_subject_set_int(&slot_scan_rfid_subject_, 0);
     lv_subject_set_int(&slot_clear_shown_subject_, 0);
     publish_spoolman_rows();
 
@@ -377,7 +381,7 @@ void AmsContextMenu::on_created(lv_obj_t* menu_obj) {
         lifecycle, backend_ && backend_->paused_refuses_filament_ops());
 
     // Check if system is busy (operation in progress). AmsSystemInfo::is_busy()
-    // is the same predicate AmsSubscriptionBackend::check_preconditions() uses to
+    // is the same predicate AmsSubscriptionBackend::ready_for_locked() uses to
     // refuse, so the menu and the backend cannot disagree about busy.
     bool system_busy = false;
     if (backend_) {
@@ -510,6 +514,14 @@ void AmsContextMenu::on_created(lv_obj_t* menu_obj) {
     if (backend_ && backend_->supports_measured_load()) {
         const bool blocked = system_busy || print_blocks_load || !acts.load.reason.empty();
         lv_subject_set_int(&slot_load_measured_subject_, blocked ? 1 : 2);
+    }
+
+    // A lane with a tag reader reads its spool again on request. The reader says
+    // when it cannot (a read that moves the spool, on a lane loaded to its head).
+    if (const auto* rfid = backend_ ? backend_->as<helix::IRfidScan>() : nullptr) {
+        if (const auto ready = rfid->rfid_scan_ready(slot_index)) {
+            lv_subject_set_int(&slot_scan_rfid_subject_, *ready && !system_busy ? 2 : 1);
+        }
     }
 
     // Preload moves filament only between spool and gate, but the firmware
@@ -701,6 +713,11 @@ void AmsContextMenu::handle_gate_check() {
 void AmsContextMenu::handle_load_measured() {
     spdlog::info("[AmsContextMenu] Load and measure requested for slot {}", get_item_index());
     dispatch_ams_action(MenuAction::LOAD_MEASURED);
+}
+
+void AmsContextMenu::handle_scan_rfid() {
+    spdlog::info("[AmsContextMenu] RFID scan requested for slot {}", get_item_index());
+    dispatch_ams_action(MenuAction::SCAN_RFID);
 }
 
 void AmsContextMenu::handle_clear_fault() {
@@ -923,6 +940,7 @@ void AmsContextMenu::register_callbacks() {
         {"ams_context_gate_check_cb", on_gate_check_cb},
         {"ams_context_load_measured_cb", on_load_measured_cb},
         {"ams_context_eject_cb", on_eject_cb},
+        {"ams_context_scan_rfid_cb", on_scan_rfid_cb},
         {"ams_context_preload_cb", on_preload_cb},
         {"ams_context_feed_filament_cb", on_feed_filament_cb},
         {"ams_context_mount_cb", on_mount_cb},
@@ -983,6 +1001,13 @@ void AmsContextMenu::on_gate_check_cb(lv_event_t* /*e*/) {
 void AmsContextMenu::on_load_measured_cb(lv_event_t* /*e*/) {
     if (auto* self = get_active_instance()) {
         self->handle_load_measured();
+    }
+}
+
+void AmsContextMenu::on_scan_rfid_cb(lv_event_t* /*e*/) {
+    auto* self = get_active_instance();
+    if (self) {
+        self->handle_scan_rfid();
     }
 }
 
@@ -1145,7 +1170,7 @@ void dispatch_slot_menu_action(const SlotMenuHost& host, AmsContextMenu::MenuAct
     using MenuAction = AmsContextMenu::MenuAction;
 
     // EJECT / RECOVER_POSITION / CHECK_GATE / PRELOAD / LOAD_MEASURED / CLEAR_SPOOL /
-    // CLEAR_FAULT / MARK_AVAILABLE / FEED_FILAMENT are
+    // CLEAR_FAULT / MARK_AVAILABLE / FEED_FILAMENT / SCAN_RFID are
     // pure backend calls; see ams_dispatch_backend_action().
     if (ams_dispatch_backend_action(
             action, slot, host.path_canvas ? host.path_canvas() : nullptr, [host](int s) {

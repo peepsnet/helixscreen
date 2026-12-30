@@ -14,6 +14,7 @@
 #include "display_manager.h"
 
 #include "ui_key_nav.h"
+#include "ui_lock_reason.h"
 
 #include "image_cache_env.h"
 #include "lvgl/src/misc/lv_timer_private.h" // lv_timer_t::timer_cb: LVGL has no getter
@@ -682,6 +683,7 @@ void DisplayManager::configure_pointer(int scroll_throw, int scroll_limit) {
 void DisplayManager::watch_pointer() {
     m_indev_delete_watch.watch(m_pointer, &m_pointer, &DisplayManager::on_pointer_deleted, this);
     helix::ui::KeyNavigator::instance().watch_pointer(m_pointer);
+    helix::ui::explain_locked_taps(m_pointer);
 }
 
 void DisplayManager::on_pointer_deleted(void* ctx, const lv_indev_t* /*indev*/) {
@@ -1012,6 +1014,7 @@ helix::LiveTouchRange DisplayManager::current_touch_range() const {
         live.range.min_y = diag.pipeline.min_y;
         live.range.max_y = diag.pipeline.max_y;
         live.source = diag.pipeline.source;
+        live.uncalibrated = diag.pipeline.uncalibrated;
         if (live.source == helix::TouchRangeSource::Stored) {
             live.range.capture_rotation = diag.pipeline.stored.capture_rotation;
         }

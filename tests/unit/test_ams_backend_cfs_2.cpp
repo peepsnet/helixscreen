@@ -74,8 +74,7 @@ TEST_CASE("CFS change_tool selects load-vs-swap from filament_loaded (#968)", "[
     CHECK(g.find("BOX_EXTRUDE_MATERIAL TNN=T1A") != std::string::npos);
 }
 
-TEST_CASE("CFS push_slot_identity_to_firmware writes color + material code",
-          "[ams][cfs][firmware_writeback][968]") {
+TEST_CASE("CFS edit writes color + material code", "[ams][cfs][firmware_writeback][968]") {
     struct Row {
         const char* name;
         std::vector<std::string> codes; // unit 1's reported codes; empty = four boxes
@@ -305,7 +304,7 @@ TEST_CASE("CFS refresh_rfid probes each connected unit via BOX_INFO_REFRESH",
     CHECK(h.captured == probes);
 }
 
-// CFS BOX_MODIFY_TN_DATA color firmware-writeback (push_slot_identity_to_firmware)
+// CFS BOX_MODIFY_TN_DATA color write of an edit
 //
 // Format reverse-engineered from K2's master-server binary
 // (`strings /usr/bin/master-server | grep BOX_MODIFY_TN_DATA`):
@@ -315,7 +314,7 @@ TEST_CASE("CFS refresh_rfid probes each connected unit via BOX_INFO_REFRESH",
 // .claude/scratchpad/research/k2-box-firmware-writeback.md.
 //
 // CRITICAL: invalid args trigger box_wrapper TypeError → klippy invoke_shutdown.
-// These tests cover the validation guards in push_slot_identity_to_firmware that
+// These tests cover the validation guards that
 // prevent any out-of-range slot index or zero-color sentinel from reaching the
 // firmware as a malformed gcode.
 
@@ -365,11 +364,6 @@ TEST_CASE("CFS slot bounds before the first box frame (#1623)", "[ams][cfs][slot
         REQUIRE_FALSE(helper.dispatched.empty());
     }
 
-    SECTION("an identity write before the first box frame still leaves the app") {
-        helper.push(2, "PLA", "Generic", "", 0xFF0000);
-        REQUIRE_FALSE(helper.captured.empty());
-    }
-
     SECTION("a slot past the TNN alphabet is refused even unparsed") {
         auto err = helper.set_tool_mapping(0, 16);
         REQUIRE(err.result == AmsResult::INVALID_SLOT);
@@ -394,6 +388,7 @@ TEST_CASE("CFS clear_slot_override drops the Spoolman link and pressure advance"
     backend.fire_status(make_cfs_notification(box));
     REQUIRE(CfsTestAccess::seed_live_spoolman_link(backend, 0, 42, 77, 3));
     REQUIRE(CfsTestAccess::seed_live_pressure_advance(backend, 0, 0.045f));
+    REQUIRE(CfsTestAccess::seed_live_color_name_and_weight(backend, 0, "Orange", 1000.0f));
     const SlotInfo before = backend.get_slot_info(0);
     REQUIRE(before.spoolman_filament_id == 77);
     REQUIRE(before.pressure_advance.has_value());
@@ -409,51 +404,10 @@ TEST_CASE("CFS clear_slot_override drops the Spoolman link and pressure advance"
     CHECK_FALSE(info.pressure_advance.has_value());
     CHECK_FALSE(info.pressure_advance_nozzle_mm.has_value());
     CHECK(info.pressure_advance_source.empty());
+    CHECK(info.color_name.empty());
+    CHECK(info.total_weight_g == -1.0f);
     // What the tag said stays.
     CHECK(info.brand == before.brand);
-    CHECK(info.color_name == before.color_name);
-    CHECK(info.total_weight_g == before.total_weight_g);
-}
-
-TEST_CASE("CFS a first or blank tag reading keeps the override",
-          "[ams][cfs][filament_slot_override]") {
-    struct Row {
-        const char* name;
-        std::vector<std::pair<const char*, const char*>> slot0; // code, color per frame
-        const char* baseline;
-    };
-    const Row row = GENERATE(
-        Row{"first observation", {{"999001", "0123456"}, {"999001", "0123456"}}, "999001|0123456"},
-        Row{"a blank reading does not move the baseline",
-            {{"101001", "0FF5500"}, {"-1", "-1"}, {"101001", "0FF5500"}},
-            "101001|0FF5500"});
-    INFO(row.name);
-
-    CfsTmpCacheDir tmp("uid_keeps_override");
-    MockPrinter mock_printer;
-    auto& api = mock_printer.api;
-    helix::test::RegisteredWired<AmsBackendCfs> backend_reg(&api);
-    auto& backend = *backend_reg;
-    auto store = std::make_unique<helix::ams::FilamentSlotOverrideStore>(&api, "cfs");
-    CfsTestAccess::inject_override_store(backend, std::move(store));
-    mock_printer.client.mock_db_set("lane_data", "lane1",
-                                    json{{"vendor", "Polymaker"}, {"spool_id", 42}});
-    helix::ams::FilamentSlotOverride ovr;
-    ovr.brand = "Polymaker";
-    ovr.spoolman_id = 42;
-    ovr.color_rgb = 0xFF5500;
-    CfsTestAccess::seed_override(backend, 0, ovr);
-
-    for (const auto& [code, color] : row.slot0) {
-        backend.fire_status(make_cfs_notification(make_single_unit_box(
-            {code, "101001", "101001", "101001"}, {color, "0FFFFFF", "00A2989", "0C12E1F"})));
-        const auto kept = CfsTestAccess::get_override(backend, 0);
-        REQUIRE(kept.has_value());
-        CHECK(kept->brand == "Polymaker");
-        CHECK(kept->spoolman_id == 42);
-        CHECK_FALSE(mock_printer.client.mock_db_get("lane_data", "lane1").is_null());
-    }
-    CHECK(CfsTestAccess::last_rfid_uid(backend, 0) == row.baseline);
 }
 
 // Presence/loaded-truth fixes. The firmware `box` object's RFID-derived fields

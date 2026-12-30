@@ -488,16 +488,27 @@ int over_lane_label_rows(const helix::ui::WidgetRef slot_widgets[], int count,
     }
     const float row_w = (float)lv_obj_get_content_width(slot_area);
     const float start = (float)(layout.centering_offset + layout.slot_width / 2);
+    const float lo = -start, hi = row_w - start;
     const OverLaneLabelForm form =
-        over_lane_label_form(x, whole, base, one_word, shown, gap, -start, row_w - start);
+        over_lane_label_form(x, whole, base, one_word, shown, gap, lo, hi);
     for (int k = 0; k < shown; ++k) {
         lv_obj_t* slot = slot_widgets[lane_of[k]];
         if (form.short_form)
             whole[k] = base[k];
         need[k] = label_need(slot, form.short_form);
     }
-    return helix::ui::ams_over_lane_label_rows(x, whole, need, shown, gap, -start, row_w - start,
-                                               over_lane_label_max_rows(), form.pack);
+    const int rows = helix::ui::ams_over_lane_label_rows(x, whole, need, shown, gap, lo, hi,
+                                                         over_lane_label_max_rows(), form.pack);
+    // The remaining lines take only room the names leave them: no row more, no name shortened.
+    if (s_tray.remaining_w > 0) {
+        int32_t both[kAmsDetailMaxSlots];
+        for (int k = 0; k < shown; ++k)
+            both[k] = std::max(whole[k], s_tray.remaining_w);
+        if (form.short_form ||
+            !helix::ui::ams_over_lane_labels_fit(x, both, shown, gap, lo, hi, rows, form.pack))
+            s_tray.remaining_w = 0;
+    }
+    return rows;
 }
 
 /// How far below where a lane's tube leaves a drawn unit's bottom edge its sensor band stands:
@@ -852,8 +863,11 @@ int32_t place_unit_labels_pass(bool& dropped_any) {
             continue;
         shown_x[shown] = s_tray.label_x[i];
         s_tray.label_whole_w[i] = label_whole(slot, false);
-        text_w[shown] = s_tray.label_whole_w[i] + label_tag_room(slot);
-        base_w[shown] = label_whole(slot, true) + label_tag_room(slot);
+        // The remaining line under a name takes its room too.
+        text_w[shown] =
+            std::max(s_tray.label_whole_w[i] + label_tag_room(slot), s_tray.remaining_w);
+        base_w[shown] =
+            std::max(label_whole(slot, true) + label_tag_room(slot), s_tray.remaining_w);
         one_word = one_word && label_base_one_word(slot);
         lane_of[shown++] = i;
     }
@@ -892,7 +906,9 @@ int32_t place_unit_labels_pass(bool& dropped_any) {
         lv_obj_t* label = s_tray.slot[i] ? ui_ams_slot_get_material_label(s_tray.slot[i]) : nullptr;
         if (label && lv_obj_get_parent(label) == layer) {
             const lv_font_t* font = lv_obj_get_style_text_font(label, LV_PART_MAIN);
-            label_row_h = std::max(label_row_h, font ? lv_font_get_line_height(font) : 0);
+            label_row_h =
+                std::max(label_row_h, (font ? lv_font_get_line_height(font) : 0) +
+                                          lv_obj_get_style_pad_bottom(label, LV_PART_MAIN));
         }
     }
     for (int k = 0; k < shown && rows > 1 && !s_tray.art; ++k) {
@@ -1135,7 +1151,7 @@ void place_tool_badges() {
         clear_translate(tool);
         lv_obj_update_layout(tool);
         lv_area_t la, layer_area;
-        lv_obj_get_coords(label, &la);
+        lv_obj_get_content_coords(label, &la); // the name's line, not the remaining line under it
         lv_obj_get_coords(layer, &layer_area);
         const int32_t text_right = (la.x1 + la.x2) / 2 + shown_text_width(label) / 2;
         const int32_t x = std::min(text_right, la.x2) + 3;

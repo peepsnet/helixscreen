@@ -98,7 +98,7 @@ UNICODE_RANGES+=",0xA0-0xFF"     # Latin-1 Supplement (Western European)
 UNICODE_RANGES+=",0x100-0x17F"   # Latin Extended-A (Central European)
 UNICODE_RANGES+=",0x400-0x4FF"   # Cyrillic (Russian, Ukrainian, etc.)
 UNICODE_RANGES+=",0x2013-0x2014" # En/Em dashes
-UNICODE_RANGES+=",0x2018-0x201D" # Smart quotes
+UNICODE_RANGES+=",0x2018-0x201E" # Smart quotes, and the low opening quote of German and Polish
 UNICODE_RANGES+=",0x2022"        # Bullet
 UNICODE_RANGES+=",0x2026"        # Ellipsis
 UNICODE_RANGES+=",0x20AC"        # Euro sign
@@ -254,6 +254,8 @@ else
 fi
 
 # Generate CJK runtime .bin files (full character set, loaded at runtime)
+# The runtime bins are 3 bits per pixel, which needs their compression on: LVGL
+# reads a 3 bpp bitmap only compressed.
 if [ -n "$RUNTIME_CJKCHARS" ]; then
     echo ""
     echo "CJK runtime .bin files (full character set):"
@@ -268,7 +270,7 @@ if [ -n "$RUNTIME_CJKCHARS" ]; then
         lv_font_conv \
             --font "$FONT_CJK_SC" --size "$SIZE" --range "$RUNTIME_CJKCHARS" \
             --font "$FONT_CJK_JP" --size "$SIZE" --range "$RUNTIME_CJKCHARS" \
-            --bpp 4 --format bin \
+            --bpp 3 --format bin \
             \
             -o "$OUTPUT"
     done
@@ -307,7 +309,7 @@ if [ -n "$RUNTIME_CJKCHARS" ]; then
         lv_font_conv \
             --font "$FONT_CJK_SC" --size "$SIZE" --range "$FILENAME_RANGE" \
             --font "$FONT_CJK_JP" --size "$SIZE" --range "$FILENAME_RANGE" \
-            --bpp 4 --format bin \
+            --bpp 3 --format bin \
             -o "$OUTPUT"
     done
     printf '%s\n' "$FILENAME_CJKCHARS" > assets/fonts/cjk/filename/.filename_codepoints.manifest

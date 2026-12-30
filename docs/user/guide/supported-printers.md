@@ -219,7 +219,7 @@ The **Anycubic ACE Pro** filament system is integrated on the Kobra 2 Pro, Kobra
 **What works:**
 - **ACE filament system**: color and material per slot, load and unload, and [filament drying](filament.md#filament-drying-and-humidity) in the ACE's heated chamber
 
-**Requirements:** community firmware that provides Moonraker, such as [Rinkhals](https://github.com/jbatonnet/Rinkhals) on Anycubic printers. ACE support needs one of the community ACE drivers. With the ValgACE driver, the `ace_status.py` Moonraker component must be installed; if it is missing, HelixScreen shows a prompt telling you to install it. Printers running the [ACEPRO](https://github.com/Kobra-S1/ACEPRO) Klipper driver (the Kobra S1, Kobra X and Kobra 3 family on standard Klipper) need nothing extra: HelixScreen reads that driver directly. With several ACE units chained on ACEPRO, each one shows as its own unit, with its own slots and dryer.
+**Requirements:** community firmware that provides Moonraker, such as [Rinkhals](https://github.com/jbatonnet/Rinkhals) on Anycubic printers. The ACE works through Anycubic's own native firmware support or one of the community ACE drivers. With the ValgACE driver, the `ace_status.py` Moonraker component must be installed; if it is missing, HelixScreen shows a prompt telling you to install it. Printers running the [ACEPRO](https://github.com/Kobra-S1/ACEPRO) Klipper driver (the Kobra S1, Kobra X and Kobra 3 family on standard Klipper) need nothing extra: HelixScreen reads that driver directly. With several ACE units chained on ACEPRO, each one shows as its own unit, with its own slots and dryer.
 
 **Status:** Community. Recognized automatically, not yet tested on the team's hardware. ACEPRO support was built from captured status data and the driver's source, not a live machine.
 
@@ -231,7 +231,8 @@ The **Anycubic ACE Pro** filament system is integrated on the Kobra 2 Pro, Kobra
 |---|---|---|
 | **Creality Sonic Pad** | Its own 32-bit ARM build for the Sonic Pad's screen. Needs [SonicPad-Debian](https://github.com/Jpe230/SonicPad-Debian), the only firmware tested; stock Creality OpenWrt is untested | Supported |
 | **Elegoo Centauri Carbon** | Runs on the printer with [OpenCentauri COSMOS](https://docs.opencentauri.cc/klipper-conversion/cosmos/cosmos/) firmware, and ships with a factory white-balance setting for the camera | Tested |
-| **Elegoo Centauri Carbon 2 / 2 Combo** | Recognized on [OpenCentauri COSMOS](https://docs.opencentauri.cc/klipper-conversion/cosmos/cosmos/), with the Combo's [CANVAS](filament.md#elegoo-canvas) four-color unit. Running on the printer's own screen is untested; see [Installing on the Centauri Carbon 2](install-cc2.md) | Preliminary |
+| **Elegoo Centauri Carbon 2 / 2 Combo** | Recognized on [OpenCentauri COSMOS](https://docs.opencentauri.cc/klipper-conversion/cosmos/cosmos/), with the Combo's [CANVAS](filament.md#elegoo-canvas) four-color unit. A user confirmed it on the printer's own screen; see [Installing on the Centauri Carbon 2](install-cc2.md) | Community |
+| **Sovol M1D Essential and Advanced** | Recognized automatically with its fixed head and six swappable nozzles, each with its own temperature. The Advanced also has its chamber heater. Its screen, touch and tool changes work on a real one; the rest is tested in simulation only so far. Its panel is mounted sideways: if the picture is, set `HELIX_DISPLAY_ROTATION=90` in `helixscreen.env`. HelixScreen turns the backlight on when it starts; screen sleep blacks the picture but leaves the light on. Pressure advance can't be tuned for the six nozzles that share one extruder motor | Preliminary |
 | **Creality Hi** | Recognized automatically as a bed-slinger with optional CFS | Preliminary |
 
 ---
@@ -246,7 +247,7 @@ These filament systems are not tied to one printer model. HelixScreen detects th
 - **klipper-toolchanger** (multi-toolhead machines)
 - **MedusaHC** (hotend changer, often on a Duender), detected from its controller and dock sensors, with or without klipper-toolchanger
 - **Bondtech INDX** (one Smart Head with passive tools in a dock; HelixScreen shows up to 64, the lanes scrolling sideways when they do not all fit), with either the INDX Suite or INDX Macros: see [Bondtech INDX](filament-tool-changers.md#bondtech-indx)
-- **Anycubic ACE Pro** through the ValgACE, BunnyACE, DuckACE or ACEPRO driver
+- **Anycubic ACE Pro** through Anycubic's native firmware, or the ValgACE, BunnyACE, DuckACE or ACEPRO driver
 
 Details on each are in [Filament Management](filament.md#ams--multi-material-systems).
 
@@ -258,7 +259,7 @@ HelixScreen keeps nothing about your lanes on the screen itself. A lane's detail
 |--------|---------------------------|--------------------------------|
 | AFC (Box Turtle, ViViD) | Spool link, material, color, weight, tool mapping | Brand, spool name, color name, catalog pick and full weight, in HelixScreen's own record beside AFC's (AFC owns the shared one) |
 | Happy Hare | Spool link, material, color, name, temperature, and brand on Happy Hare 4 | Brand on older versions, full weight, color name and catalog pick, in HelixScreen's own record beside Happy Hare's. A Happy Hare that fills its gates from Spoolman takes changes only in Spoolman |
-| OpenAMS with openams_spoolman | Everything, in Spoolman, through openams_spoolman | Nothing: name and color name cannot be kept, and Clear Spool belongs to openams_spoolman |
+| OpenAMS with openams_spoolman | Everything, in Spoolman, through openams_spoolman | Nothing: name and color name cannot be kept, and Remove belongs to openams_spoolman |
 | OpenAMS on its own | Nothing | Everything |
 | Creality CFS | Material and color (and the tag's spool, read from RFID) | Everything else |
 | FlashForge AD5X | Material and color | Everything else |

@@ -36,6 +36,7 @@
 #include "hardware_role_registry.h"
 #include "hardware_validator.h"
 #include "helix_version.h"
+#include "host_identity.h"
 #include "i_moonraker_client.h"
 #include "input_settings_manager.h"
 #include "job_queue_state.h"
@@ -76,6 +77,7 @@
 #include "rotation_probe.h"
 #include "rpc_error_correlation.h"
 #include "screenshot.h"
+#include "send_bundle_cmd.h"
 #include "sensor_state.h"
 #include "sound_manager.h"
 #include "spoolman_active_spool_sync.h"
@@ -102,6 +104,7 @@
 #include "ui_event_safety.h"
 #include "ui_fan_control_overlay.h"
 #include "ui_filament_motion_glyph.h"
+#include "ui_freeze_question.h"
 #include "ui_gcode_viewer.h"
 #include "ui_gradient_canvas.h"
 #include "ui_guided_device_flow.h"
@@ -496,6 +499,11 @@ int Application::run(int argc, char** argv) {
         return 0; // Help shown or parse error
     }
 
+    // Beside a live instance and with nothing of its own started: it only reads.
+    if (m_args.send_debug_bundle) {
+        return helix::run_send_debug_bundle();
+    }
+
     // Prevent multiple instances from running simultaneously.
     // Two instances fighting for DRM causes 100% CPU (flush retry loop) and segfaults.
     //
@@ -702,9 +710,12 @@ int Application::run(int argc, char** argv) {
     // Phase 9b: Initialize Moonraker (creates client + API)
     // PrinterState exists from phase 9a.
     // Start HTTP executors first — the Moonraker APIs submit to them on
-    // every request. Two lanes (fast for REST, slow for file transfers)
+    // every request. Separate lanes (fast for REST, slow for file transfers)
     // prevent a large upload from head-of-line blocking status polls.
     helix::http::HttpExecutor::start_all();
+    // Learn this machine's addresses now: they are the fallback answer to "is the
+    // printer this machine" if a hung driver keeps the kernel from answering later.
+    (void)helix::local_interface_ips();
     if (!m_session.init_moonraker()) {
         shutdown();
         return 1;
@@ -813,6 +824,8 @@ int Application::run(int argc, char** argv) {
             }
         }
 
+        helix::ui::freeze_question::start();
+
         // Register wizard completion callback for add-printer recovery
         set_wizard_completion_callback([this]() {
             if (!m_session.wizard_previous_printer_id().empty()) {
@@ -868,6 +881,9 @@ int Application::run(int argc, char** argv) {
                 m_config->save();
             }
         }
+
+        // Before the wizard: a touch screen that is off needs the way out there too.
+        install_touch_hold_recalibrate();
 
         // Phase 12: Run wizard if needed
         if (run_wizard()) {

@@ -58,10 +58,10 @@ are in `docs/devel/SCRIPTS_REFERENCE.md`, and the script's own header carries th
 ### Performance Measurement
 | Script | Purpose |
 |--------|---------|
-| `linux_perf_check.py` | Nightly main-thread instruction counts of scripted mock scenarios and binary sizes, against `tests/perf/linux_baseline.json` |
+| `runtime_cost.py` | land-gate's `runtime-cost`: memory, instructions and drawing of the app driven through a fixed script on the mock printer, against main's last numbers and `tests/perf/runtime_cost_limits.tsv` (only Preston raises a ceiling); `why PHASE` names the functions behind a number |
 | `screensaver-perf/` | Screensaver cost on real boards (CPU, presented frames, load gate); see its README |
 | `esp32_json_cost.py` | What nlohmann/json costs in a firmware ELF: out-of-line, inlined by construct, per translation unit (#1918) |
-| `hotcode.py` | Hot-code ordering for the armv7 and mips links: device trace to hot list, list to linker script, link coverage (warns, never fails). Tests: `tests/python/test_hotcode.py` |
+| `hotcode.py` | Hot-code ordering for the armv7 and mips links: device trace to hot list, list to linker script, link coverage (warns, never fails). |
 | `hotcode-device.sh` | On-printer half of hot-code ordering (piped to `sh -s`): the idle text trace, the steady-state refault check, major-fault samples |
 
 ### Asset Generation (`make regen-*`)
@@ -74,9 +74,11 @@ are in `docs/devel/SCRIPTS_REFERENCE.md`, and the script's own header carries th
 | `regen_placeholder_images.sh` | Generate placeholder/fallback images |
 | `regen_printer_images.sh` | Process printer model images for the printer database |
 | `trim_printer_images.py` | Crop printer images to visible content, remap `regions.json` and rebuild any filament mask from its moved spec; `--check` in quality-checks |
+| `palette_png.py` | Shrink PNG art to 256 colors in place, picked and dithered in premultiplied RGBA; `regen_printer_images.sh` applies the same limit to its renders (venv python). Not for the 3D logos: `gen_splash_3d.py` reads the color of their clear pixels |
 | `printer_filament_mask.py` | A printer picture's live-filament mask from its spec in `printer_filament_specs/` (the spec is also its sidecar) (venv python); the output still needs a check against a photo. Format: `assets/images/printer_filament/README.md`; tests `tests/python/test_printer_filament_mask.py` |
 | `gen_layout_templates.py` | Writes the Glance and Pro home layout templates (`assets/config/layout_templates/`) from per-grid layouts; checks each covers its grid. Freshness: `tests/python/test_gen_layout_templates.py` |
 | `gen_skew_ring_toolpaths.py` | Slices `tools/skew_ring/` with OpenSCAD and OrcaSlicer into the skew ring toolpaths (`assets/skew_ring/`); run by hand |
+| `gen_test_cube_toolpaths.py` | Slices `tools/test_cube/model.py` with OrcaSlicer into the test cube toolpaths and its thumbnail (`assets/test_cube/`); run by hand. Shares `toolpath_assets.py` with the ring's script |
 | `gen_splash_3d.py` | Composite 3D logo onto full-screen splash canvases |
 | `esp32_splash_image.py` | The K-Touch boot splash PNG embedded in the app image; `--check` fails when it no longer matches the logo. Tests: `tests/python/test_esp32_splash_image.py` |
 | `LVGLImage.py` | Python library for LVGL binary image format conversion |
@@ -136,7 +138,9 @@ elsewhere. Rows carry what a gate fails on and its opt-out marker.
 | `source_strip.py` | The one comment and literal blanker every pattern-matching gate imports |
 | `path_scope.py` | Whether a gate skips a file by directory name, judged on its repo-relative path so a worktree is scanned |
 | `ratchet.py` | The shared ratchet verdicts: under the baseline passes at every stage; `WARN_EXIT` for a warning |
-| `check_test_growth.sh` | Refuses a batch bound for main that adds net test lines without a `Test-growth: <reason>`, or that puts the suite over `tests/ceiling.tsv`; `land-gate` runs it first |
+| `check_test_growth.sh` | Refuses a batch bound for main that adds net test lines without a `Test-growth: <reason>`, that puts the suite or its tooling tests over `tests/ceiling.tsv`, or that leaves a test file unsorted in `tests/shell/tooling-triggers.tsv`; `land-gate` runs it first |
+| `growth_gate.py` | Imported, not run: what the growth gates share. Kept numbers in git notes, the baseline where the branch left main, the limits file and its unapproved-raise check, the `<Key>: <reason>` lines |
+| `package_size.py` | Each platform's package by part, its growth since main's last kept numbers and its ceiling (`package_size_limits.tsv`, only Preston raises a row); land-gate's `package-size`, `package-size.yml`, `build.yml` and `release.yml` run it; `trend` prints the history. `BUILD_SYSTEM.md` § "Package size" |
 | `new_test_value.sh` + `new_test_value.py` | `make new-test-value`, weekly by hand: each test case added since a week ago, and the code breaks only it catches (switchable breaks of `mutant_switches.py`, run by `mutant_run.py` on the test host); reports, never blocks. Tests: `tests/python/test_new_test_value.py` |
 | `ratchet_report.py` | Weekly trend of every count ratchet, and each new design-ratchet site with its commit and stated reason; `.github/workflows/ratchet-report.yml` |
 | `design_ratchets.py` | The architecture ratchets (namespace, layering, vendor, declarative UI, swatches, LVGL 9.6, markers, comment SHAs, AmsBackend virtual count): a warning naming each new site, never a failure |
@@ -194,7 +198,7 @@ elsewhere. Rows carry what a gate fails on and its opt-out marker.
 | `check_vendor_branches.py` | Ratchet: generic code must not branch on a vendor |
 | `check_hold_ends_press.py` | Fail on a `long_pressed` handler that neither ends its press nor opts out |
 | `check_hand_rolled_swatch.py` | Ratchet on colour swatches drawn by hand instead of the swatch painter |
-| `check_growth_ratchets.py` | A branch does not add global access or active-instance pointers |
+| `check_growth_ratchets.py` | A branch does not add global access or active-instance pointers, or setting rows past `tests/ceiling.tsv` |
 | `check_layering.py` | The layer map; `qc_layering` fails a cleared include pair's return |
 | `code_lint.sh` | The tree-wide code lints too small for a script of their own |
 | `check_comment_archaeology.py` | Ratchet on commit SHAs in comments, plus history phrases at commit |
@@ -212,8 +216,8 @@ elsewhere. Rows carry what a gate fails on and its opt-out marker.
 | `check_toolhead_census.py` | Every ui_xml control that moves the machine carries its lock (rows: `toolhead_census.txt`) |
 | `check_theme_artifacts.py` | Fail if the generated theme token table or its golden is stale; `--write-table PATH` writes the table the index's tokens render, for the commit hook to stage |
 | `check_old_toolchain.py` | Syntax-check `src/` against the older cross toolchains' compiler (g++-10) |
+| `perf_budget_gate.py` | A raised printer budget needs Preston's approval line |
 | `perf-farm-check.sh` | Pre-release CPU budget check across the physical test farm |
-| `perf-farm-scheduled.sh` | `perf-farm-check.sh` unattended: locked, logs kept, trend report |
 | `lab-smoke.sh` | Read-only `helix-screen ctl` walk of one running instance: every main panel and key overlay, an assertion set and a PNG each; refuses any ctl verb off its allowlist. Tests: `tests/shell/test_lab_smoke.bats` |
 | `lab-farm.sh` | Lab smoke farm runner: stages a dev-feature build beside each lab printer's install, walks it with `lab-smoke.sh`, restores and proves the printer unchanged; quarantines a printer whose restore failed. Tests: `tests/shell/test_lab_farm.bats` |
 | `lab-farm-nightly.sh` | `lab-farm.sh` unattended on helix-dev: locked, builds main's payloads, runs a frozen copy, appends results, reports failures on #1910 through the thelio gate. Tests: `tests/shell/test_lab_farm_nightly.bats` |
@@ -290,6 +294,7 @@ each screen maps to a navigation recipe in `screenshot-recipes.sh`, the single s
 | `lib/installer/` | Modular installer components sourced by `install-dev.sh` |
 | `lib/lvgl_image_lib.sh` | Shared LVGL image conversion helpers |
 | `lib/farm_devices.sh` | Device rows of `config/perf_budgets.json` plus the untracked `perf_budgets.local.json` overlay, and each row's ssh command; `perf-farm-check.sh` and `lab-farm.sh` |
+| `lib/perf_measure.sh` | CPU and memory of a test instance on a printer; `perf-farm-check.sh` and `lab-farm.sh` |
 | `lib/printer_side.sh` | BusyBox-safe printer-side helpers (`shquote`, the app's `/proc` entry, checksum fallback); `plugin-state-snapshot.sh` and `lab-farm.sh` |
 | `lib/worktree_lib.sh` | Path canonicalization and shared-module pointer repair for the worktree scripts |
 | `kiauh/` | KIAUH integration (Klipper installer plugin) |

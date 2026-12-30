@@ -184,7 +184,6 @@ TEST_CASE_METHOD(IndxFixture, "INDX Suite: change and park send INDX's own lines
     SuiteIndx changer;
     changer.set_discovery(discover(suite_objects()));
     changer.feed(suite_frame());
-    REQUIRE(changer.get_system_info().total_slots == 4);
     REQUIRE(changer.change_tool(2).success());
     CHECK(changer.sent().back() == "_INDX_CHANGE_TOOL TOOL=2");
 
@@ -252,17 +251,11 @@ TEST_CASE_METHOD(IndxFixture, "INDX Suite: a load asks by the material and color
         const char* ends; // nullptr = starts is the whole line
     };
     const Row row = GENERATE(
-        Row{"PETG", "PETG", false, 0, "INDX_LOAD TOOL=1 TYPE=PETG", nullptr},
-        Row{"Unobtainium", "Unobtainium", false, 0, "INDX_LOAD TOOL=1 TYPE=UNOBTAINIUM TEMP=", ""},
-        Row{nullptr, "PETG", false, 0, "LOAD_FILAMENT TOOL=1 TYPE=PETG", nullptr},
-        Row{nullptr, "Unobtainium", false, 0, "LOAD_FILAMENT TOOL=1 TEMP=", ""},
+        Row{nullptr, "Unobtainium", false, 0, "LOAD_FILAMENT TOOL=1 TYPE=UNOBTAINIUM TEMP=", ""},
         Row{nullptr, "PETG", false, 0x2040C0, "LOAD_FILAMENT TOOL=1 TYPE=PETG COLOR=2040c0",
             nullptr},
         Row{"PETG", "PETG", false, 0x2040C0, "INDX_LOAD TOOL=1 TYPE=PETG COLOR=2040c0", nullptr},
-        Row{"PETG", "PETG", true, 0x2040C0, "LOAD_FILAMENT TOOL=1 TYPE=PETG COLOR=2040c0 MEASURE=1",
-            nullptr},
         Row{nullptr, "PETG", true, 0, "LOAD_FILAMENT TOOL=1 TYPE=PETG MEASURE=1", nullptr},
-        Row{"PETG", "PETG", true, 0, "LOAD_FILAMENT TOOL=1 TYPE=PETG MEASURE=1", nullptr},
         Row{"PVA", "PVA", true, 0x2040C0,
             "LOAD_FILAMENT TOOL=1 TYPE=PVA TEMP=", " COLOR=2040c0 MEASURE=1"},
         Row{"PCTG", "PCTG", false, 0, "INDX_LOAD TOOL=1 TYPE=PCTG TEMP=", ""},
@@ -288,8 +281,15 @@ TEST_CASE_METHOD(IndxFixture, "INDX Suite: a batch load refuses a tool INDX woul
     const AmsError refused = b.load_filament_batch({1, 2});
     CHECK(refused.result == AmsResult::WRONG_STATE);
     CHECK_THAT(refused.user_msg, Catch::Matchers::ContainsSubstring("T2"));
-    // Empty tools get past it, to a send this backend has no API for.
-    CHECK(b.load_filament_batch({0, 1}).result != AmsResult::WRONG_STATE);
+    // No material anywhere: no load without TYPE. Naming one writes the lane alone.
+    const size_t before = b.sent().size();
+    CHECK((b.load_needs_material(1) && !b.load_filament(1).success()));
+    SlotInfo named = b.get_slot_info(1);
+    named.material = "PETG";
+    REQUIRE(b.name_load_material(1, named).success());
+    CHECK(b.sent().size() == before);
+    REQUIRE(b.load_filament(1).success());
+    CHECK(b.sent().back().rfind("LOAD_FILAMENT TOOL=1 TYPE=PETG", 0) == 0);
 }
 
 TEST_CASE_METHOD(IndxFixture, "INDX: Load and Measure is offered where the load macro measures",
@@ -651,12 +651,19 @@ TEST_CASE_METHOD(IndxFixture, "INDX Suite: a material or color edit is recorded 
 
     // Any other material goes upper-cased, with the spool's temperature.
     SlotInfo pvb = b.get_slot_info(2);
+    const std::string replaced = pvb.material;
     pvb.material = "Pvb";
     pvb.color_rgb = 0x00FF00u;
     pvb.nozzle_temp_min = 200;
     pvb.nozzle_temp_max = 220;
+    pvb.spoolman_id = 42;
     test::edit_slot_as_user(b, 2, pvb);
-    CHECK(b.sent().back() == "INDX_SET_MATERIAL TOOL=2 TYPE=PVB COLOR=00ff00 TEMP=210");
+    // One script with the link, so a refusal of either undoes both.
+    CHECK(b.sent().back() == "INDX_SET_MATERIAL TOOL=2 TYPE=PVB COLOR=00ff00 TEMP=210\n" +
+                                 helix::indx::set_spool_gcode(2, 42));
+    b.reject_last_send(MoonrakerErrorType::JSON_RPC_ERROR, "refused");
+    CHECK(b.get_slot_info(2).material == replaced);
+    CHECK(b.get_slot_info(2).spoolman_id != 42);
 
     // A material INDX cannot take on one line: the edit is saved, INDX's
     // record of the tool is not written, and the result says so.

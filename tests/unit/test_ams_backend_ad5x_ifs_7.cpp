@@ -4,19 +4,13 @@
 #include "../lvgl_test_fixture.h"
 #include "../test_helpers/ad5x_ifs_test_fixtures.h"
 #include "../test_helpers/mock_printer.h"
-#include "../test_helpers/unique_temp_dir.h"
 #include "../test_helpers/update_queue_test_access.h"
-#include "../ui_test_utils.h"
 #include "ams_backend_ad5x_ifs.h"
 #include "ams_backend_afc.h"
 #include "ams_state.h"
 #include "ams_types.h"
 #include "app_globals.h"
-#include "core/http_executor.h"
-#include "filament_database.h"
 #include "filament_slot_override.h"
-#include "filament_variants.h"
-#include "lane_source_store.h"
 #include "moonraker_api_mock.h"
 #include "moonraker_client_mock.h"
 #include "printer_discovery.h"
@@ -33,7 +27,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
 #include "../catch_amalgamated.hpp"
@@ -60,8 +53,8 @@ using json = nlohmann::json;
 // firmware's own "no filament" pair (ffmColor "", ffmType "?"). A real material
 // never persists an empty ffmColor: zmod builds the "Change type" button as
 // `CHANGE_ZCOLOR SLOT=n HEX={zhex}`, which an empty colour turns into a command
-// cmd_CHANGE_ZCOLOR rejects after it has closed the dialog, so the empty and the
-// 808080 placeholder colours become zmod's default #161616.
+// cmd_CHANGE_ZCOLOR rejects after it has closed the dialog, so an empty colour
+// becomes zmod's default #161616.
 TEST_CASE("AD5X IFS write_adventurer_json_local writes the firmware's slot encoding",
           "[ams][ad5x_ifs][local_write]") {
     struct Row {
@@ -74,17 +67,14 @@ TEST_CASE("AD5X IFS write_adventurer_json_local writes the firmware's slot encod
         const char* expected_type;
     };
     const Row rows[] = {
-        {"a cleared slot", R"({"FFMInfo":{"ffmColor1":"#FF0000","ffmType1":"PLA"}})", 0, "808080",
-         "", "", "?"},
+        {"a cleared slot", R"({"FFMInfo":{"ffmColor1":"#FF0000","ffmType1":"PLA"}})", 0, "", "", "",
+         "?"},
         {"an explicitly empty colour", R"({"FFMInfo":{"ffmColor2":"#00FF00","ffmType2":"PETG"}})",
          1, "", "", "", "?"},
         {"empty slot, empty hex", R"({"FFMInfo":{}})", 2, "", "", "", "?"},
-        {"empty slot, placeholder hex", R"({"FFMInfo":{}})", 2, "808080", "", "", "?"},
         {"a normal slot", R"({"FFMInfo":{}})", 2, "AABBCC", "TPU", "#AABBCC", "TPU"},
         {"a fully-specified slot", R"({"FFMInfo":{}})", 3, "FF7700", "ABS", "#FF7700", "ABS"},
         {"material with an empty colour", R"({"FFMInfo":{}})", 0, "", "PLA", "#161616", "PLA"},
-        {"material with the placeholder colour", R"({"FFMInfo":{}})", 1, "808080", "PETG",
-         "#161616", "PETG"},
     };
     for (const Row& r : rows) {
         DYNAMIC_SECTION(r.name) {
@@ -106,12 +96,10 @@ TEST_CASE("AD5X IFS write_adventurer_json_local writes the firmware's slot encod
     }
 }
 
-// HEATING detail must not assert a target the printer never reported.
-
 // HEATING detail never asserts a target the printer has not reported: no frame
 // at all, the live temperature with the heater off, or the real target once a
-// pre-op extruder frame carries one (begin_phase seeds from it). The line, and
-// its timed-out form, re-word on a language switch with no new frame.
+// pre-op extruder frame carries one. The line re-words on a language switch
+// with no new frame.
 TEST_CASE("AD5X IFS phase: HEATING detail names only what the printer reported",
           "[ams][ad5x_ifs][phase][i18n]") {
     struct Row {
@@ -145,15 +133,9 @@ TEST_CASE("AD5X IFS phase: HEATING detail names only what the printer reported",
                 helix::ScopedLanguage fr("fr");
                 backend.refresh_translated_texts();
                 CHECK(detail() == r.french);
-                Ad5xIfsTestAccess::check_action_timeout(backend, std::chrono::seconds(600));
             }
             backend.refresh_translated_texts();
-            CHECK(detail() == std::string(r.expected) + " (timed out)");
-
-            // recover() and reset() retire the composed line: a later re-word leaves it gone.
-            REQUIRE((r.extruder_frame ? backend.reset() : backend.recover()).success());
-            backend.refresh_translated_texts();
-            CHECK(detail().empty());
+            CHECK(detail() == r.expected);
         }
     }
 }
@@ -323,36 +305,34 @@ TEST_CASE_METHOD(Ad5xRunoutFixture,
     // Existing phase behaviour is untouched: CUTTING -> UNLOADING on the drop.
     REQUIRE(backend.get_current_action() == AmsAction::UNLOADING);
     REQUIRE(Ad5xIfsTestAccess::operation_detail(backend) == "Retracting filament from nozzle");
-    REQUIRE(Ad5xIfsTestAccess::phase_active(backend));
+    REQUIRE(Ad5xIfsTestAccess::job_running(backend));
 }
 
 TEST_CASE_METHOD(Ad5xRunoutOpFixture,
                  "AD5X IFS runout: a head drop during a tool-change swap is not a runout",
                  "[ams][ad5x_ifs][runout][1250]") {
-    // The "operation in flight" gate exists because do_change_tool()
-    // sets LOADING but never arms the phase tracker, so gating on
-    // phase_tracker_.active alone would pop a runout modal on every multicolour
-    // swap that happens to land on a paused job.
     REQUIRE(backend->set_tool_mapping(0, 1).success()); // T0 -> port 2
 
     backend->fire_status(make_head_sensor(true));
     REQUIRE(backend->change_tool(0).success());
     REQUIRE(backend->has_gcode_containing("A_CHANGE_FILAMENT CHANNEL=2"));
-    REQUIRE(backend->get_current_action() == AmsAction::LOADING);
+    REQUIRE(backend->get_current_action() == AmsAction::HEATING);
 
     // Mid-swap the head empties, and the job is paused.
     set_print_state(helix::PrintJobState::PAUSED);
     backend->fire_status(make_head_sensor(false));
 
-    // Nothing armed: the action is LOADING, so an operation is in flight.
+    // Nothing armed: the swap is still in flight.
     REQUIRE_FALSE(Ad5xIfsTestAccess::head_empty_armed(*backend));
     REQUIRE_FALSE(Ad5xIfsTestAccess::evaluate_runout(*backend));
     REQUIRE_FALSE(backend->runout_active());
     REQUIRE(backend->get_current_action() == AmsAction::LOADING);
 
-    // Even if the action snaps back to IDLE (the legacy head-rise finalize) the
-    // dispatch stamp still attributes the window to the swap.
-    Ad5xIfsTestAccess::set_action(*backend, AmsAction::IDLE);
+    // Once the swap has ended, the dispatch stamp still attributes the window
+    // to it.
+    REQUIRE(backend->captured_completion != nullptr);
+    backend->captured_completion();
+    REQUIRE(backend->get_current_action() == AmsAction::IDLE);
     backend->fire_status(make_head_sensor(true));
     backend->fire_status(make_head_sensor(false));
     Ad5xIfsTestAccess::age_head_empty(*backend, std::chrono::seconds(600));
@@ -418,6 +398,7 @@ TEST_CASE_METHOD(Ad5xRunoutFixture,
     }
     SECTION("recover()") {
         REQUIRE(backend.recover().success());
+        helix::test::answer(backend);
     }
     SECTION("clear_fault()") {
         backend.clear_fault(0);
@@ -430,7 +411,7 @@ TEST_CASE_METHOD(Ad5xRunoutFixture,
 }
 
 TEST_CASE_METHOD(Ad5xRunoutFixture,
-                 "AD5X IFS runout: current_error distinguishes runout from an op timeout",
+                 "AD5X IFS runout: current_error distinguishes runout from a failed op",
                  "[ams][ad5x_ifs][runout][error-center][1250]") {
     SECTION("runout on an unhomed toolhead: no Load, and Resume does not lead") {
         helix::test::StartedBackend<AmsBackendAd5xIfs> backend;
@@ -503,12 +484,11 @@ TEST_CASE_METHOD(Ad5xRunoutFixture,
         CHECK(ev->recovery_actions[3].gcode == "IFS_UNLOCK");
     }
 
-    SECTION("operation timeout keeps the historical single Recover action") {
-        helix::test::StartedBackend<AmsBackendAd5xIfs> backend;
+    SECTION("a failed operation offers the single Recover action") {
+        helix::test::StartedBackend<TestableAd5xIfsBackend> backend;
         Ad5xIfsTestAccess::set_zcolor_supported(backend, false);
-        Ad5xIfsTestAccess::set_head_filament(backend, true);
-        Ad5xIfsTestAccess::begin_phase(backend, /*is_unload=*/true);
-        Ad5xIfsTestAccess::check_action_timeout(backend, std::chrono::seconds(600));
+        REQUIRE(backend.load_filament(1).success());
+        helix::test::answer(backend, "Cutter jammed");
         REQUIRE(backend.get_current_action() == AmsAction::ERROR);
         REQUIRE_FALSE(backend.runout_active());
 

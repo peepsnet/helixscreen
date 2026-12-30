@@ -26,6 +26,7 @@
 import { getInstallationToken } from "../../shared/github";
 import { escapeHtml, sendEmail } from "../../shared/email";
 import { scrubBundle, scrubNote } from "./bundle-scrub";
+import { scrubStrings } from "./public-scrub";
 import {
   crashFingerprint,
   findExistingIssue,
@@ -285,10 +286,22 @@ function titleField(value: string): string {
   return mdEscape(value).slice(0, 48);
 }
 
+/** The public issue for a report, which not every client scrubs before it sends it. */
+export function crashIssue(
+  report: CrashReport,
+  fingerprint: string,
+  resolved: ResolvedBacktrace | null
+): { title: string; body: string } {
+  // Scrubbed once for both: it is most of the request's CPU time. The stack
+  // words are not printed.
+  const clean = scrubStrings({ ...report, stack_dump: undefined });
+  return { title: crashIssueTitle(clean), body: formatIssueBody(clean, fingerprint, resolved) };
+}
+
 /**
  * Build the issue title. Everything interpolated here comes from the device, so
  * each field is escaped and length-capped; app_version has already passed
- * {@link isVersionShapeValid}.
+ * {@link isVersionShapeValid}. Personal data is removed by {@link crashIssue}.
  */
 export function crashIssueTitle(report: CrashReport): string {
   const kill = oomKill(report);
@@ -364,10 +377,8 @@ async function createGitHubIssue(env: Env, report: CrashReport): Promise<IssueRe
     return { number: existing.number, html_url: existing.html_url, is_duplicate: true };
   }
 
-  // Includes the fault type when available (e.g., "SEGV_MAPERR at 0x00000000")
-  const title = crashIssueTitle(report);
-
-  const body = formatIssueBody(report, fingerprint, resolved);
+  // The title includes the fault type when available (e.g., "SEGV_MAPERR at 0x00000000")
+  const { title, body } = crashIssue(report, fingerprint, resolved);
 
   const response = await fetch(
     `https://api.github.com/repos/${env.GITHUB_REPO}/issues`,
@@ -603,7 +614,8 @@ const CURRENT_LVGL_EVENT_NAMES: Record<number, string> = {
 };
 
 /**
- * Format the crash report into a structured markdown issue body.
+ * Format the crash report into a structured markdown issue body, as it stands:
+ * personal data is removed by {@link crashIssue}.
  */
 export function formatIssueBody(r: CrashReport, fingerprint: string, resolved: ResolvedBacktrace | null): string {
   const timestamp = r.timestamp || new Date().toISOString();
@@ -1068,7 +1080,8 @@ async function handleDebugBundleRetrieve(request: Request, env: Env, url: URL): 
  *   until  - ISO date (YYYY-MM-DD); only bundles uploaded on or before (inclusive)
  *   match  - Case-insensitive substring matched against version, printer_model,
  *            platform, klipper_version, and share_code
- *   cursor - R2 pagination token from a previous truncated response
+ *   cursor - R2 pagination token from a previous truncated response, for a
+ *            request without since, until or match; those read the whole bucket
  *
  * Returns { bundles: BundleListEntry[], truncated: boolean, cursor?: string }.
  * Bundles uploaded before custom metadata was added will have empty metadata fields.
@@ -1088,20 +1101,26 @@ async function handleDebugBundleList(request: Request, env: Env, url: URL): Prom
   const cursor = url.searchParams.get("cursor") || undefined;
 
   // --- List objects from R2 ---
-  // R2 list returns objects sorted by key. We fetch more than needed to allow
-  // for filtering, then trim to limit. Use a larger page size to reduce the
-  // chance of needing multiple R2 list calls.
-  const pageSize = match || since || until ? 500 : limit;
-  const listed = await env.DEBUG_BUNDLES.list({
-    limit: pageSize,
-    cursor,
-    include: ["httpMetadata", "customMetadata"],
-  });
+  // R2 lists by key, and a share code says nothing about age, so a filtered
+  // answer needs every page before it can be sorted and cut to the limit. An
+  // unfiltered request walks the bucket one page per cursor.
+  const filtered = Boolean(match || since || until);
+  const objects: R2Object[] = [];
+  let next = cursor;
+  do {
+    const page = await env.DEBUG_BUNDLES.list({
+      limit: filtered ? 1000 : limit,
+      cursor: next,
+      include: ["httpMetadata", "customMetadata"],
+    });
+    objects.push(...page.objects);
+    next = page.truncated ? page.cursor : undefined;
+  } while (filtered && next);
 
   // --- Build result array with filtering ---
   const bundles: BundleListEntry[] = [];
 
-  for (const obj of listed.objects) {
+  for (const obj of objects) {
     const custom = obj.customMetadata || {};
     const uploaded = custom.uploaded || obj.uploaded?.toISOString() || "";
 
@@ -1141,17 +1160,15 @@ async function handleDebugBundleList(request: Request, env: Env, url: URL): Prom
         user_note: custom.user_note || "",
       },
     });
-
-    if (bundles.length >= limit) break;
   }
 
   // Sort newest-first by uploaded timestamp
   bundles.sort((a, b) => b.uploaded.localeCompare(a.uploaded));
 
   return jsonResponse(200, {
-    bundles,
-    truncated: listed.truncated || bundles.length >= limit,
-    cursor: listed.truncated ? listed.cursor : undefined,
+    bundles: bundles.slice(0, limit),
+    truncated: Boolean(next) || bundles.length > limit,
+    cursor: next,
   });
 }
 

@@ -521,7 +521,7 @@ build/
 
 ### Hot-code ordering
 
-The armv7 binary (CC1 and AD5M, 110-128 MB boards) links the code it runs at idle first, in one contiguous region. Behavior is unchanged; only the order of input sections in the link differs.
+The armv7 binary (CC1 and AD5M, 110-128 MB boards) and the unified mips binary (K1, AD5X, Creator 5) link the code they run at idle first, in one contiguous region. Behavior is unchanged; only the order of input sections in the link differs.
 
 **Why it matters.** The idle loop on Home touches about 3.5 MB of code spread across a 17 MB text segment. The kernel's fault-around maps the 64 kB window around every touched page, so after reclaim about 10 MB of our text stays mapped and referenced every second, and those pages win the page cache from Klipper and Moonraker. With the touched code grouped, the same idle loop keeps about 5.7 MB mapped. Measured on a CC1, steady state after `MADV_PAGEOUT` of the text plus 120 s idle:
 
@@ -546,7 +546,7 @@ Fresh starts look the same either way: startup maps nearly all of the text. A bo
 | Piece | What it does |
 |---|---|
 | `mk/hotcode/armv7.list`, `mk/hotcode/mips.list` | The hot lists, one per platform (armv7 traced on a CC1; the unified mips binary on a K1C. The mips block serves `mips`, `k1` and `ad5x`, and `creator5` builds it too, so the AD5X gets the K1C-traced order unmeasured): one input section per line, `<.text or .rodata>`, the ld input pattern, the bytes it had when traced, in placement order. Lists do not carry across architectures: the armv7 list placed 62% of its bytes in a mips link (glibc against musl members, different GCC clones) |
-| `scripts/hotcode.py` | `trace-to-list` makes a list from a device trace, `gen-ld` makes the linker script, `coverage` reports how much of the list a link placed. Tests: `tests/python/test_hotcode.py` |
+| `scripts/hotcode.py` | `trace-to-list` makes a list from a device trace, `gen-ld` makes the linker script, `coverage` reports how much of the list a link placed. |
 | `mk/hotcode.mk` | Generates `build/<platform>/hotcode/hotcode.ld` and passes `-Wl,-T,<it> -Wl,-Map,<map>` to the main binary's link only (splash and watchdog are untouched); `HOTCODE=0` keeps only the map. A link-flags stamp (`hotcode/.link-flags`) makes the main binary relink when `HOTCODE` flips over an existing build dir |
 | `HOTCODE_LIST` in `mk/cross.mk` | The platform block that names a list turns the feature on |
 
@@ -560,7 +560,7 @@ Fresh starts look the same either way: startup maps nearly all of the text. A bo
 
 **Turning it off.** `make PLATFORM_TARGET=armv7 HOTCODE=0` (or `PLATFORM_TARGET=mips`) links in the default order (it still writes the link map, for a trace). To drop it for good, remove `HOTCODE_LIST` from that platform's block in `mk/cross.mk`.
 
-**Other targets and what is not built.** Only armv7 (CC1, AD5M) has a list. MIPS waits for a K1-class board measured under memory pressure; Pi and K2 have no need. gold is not used on armv7 (a different linker changes relaxation, exidx handling and the static pthread `-u` extraction), and lld cannot read GCC's LTO output. Ideas not done, by expected saving: order the string literals in `.rodata.str*` (0.5-1.0 MB), a second trace on the grouped binary to trim cold functions that share a page with hot ones, a print-time trace unioned with the idle one, `MADV_COLD` on the cold range after startup, and `MADV_RANDOM` on it.
+**Other targets and what is not built.** Only armv7 and mips have a list; Pi and K2 have no need. gold is not used on armv7 (a different linker changes relaxation, exidx handling and the static pthread `-u` extraction), and lld cannot read GCC's LTO output. Ideas not done, by expected saving: order the string literals in `.rodata.str*` (0.5-1.0 MB), a second trace on the grouped binary to trim cold functions that share a page with hot ones, a print-time trace unioned with the idle one, `MADV_COLD` on the cold range after startup, and `MADV_RANDOM` on it.
 
 **Refreshing the list.** Refresh when the coverage warning appears, and at each `x.y.0` release candidate:
 
@@ -1070,9 +1070,12 @@ the files. A new `tests/ui` file with screens of its own wants a `UI_TRIGGERS` r
 `scripts/gate_select.py`; without one it runs only when it changes, when the change names its
 components, or under a valve. build.yml runs the whole slice on every push to main.
 
-The other steps go by path: `no-mocks` runs when an app input changed, `packaging-link` (the
+The other steps go by path: `runtime-cost` (`PERFORMANCE.md` § "The landing gate") and
+`ui` run when the app, a screen or an asset changed, `package-size` (§ "Package size") runs when something a package
+carries changed, `no-mocks` runs when an app input changed, `packaging-link` (the
 release configuration's link, `HELIX_PACKAGING=1` in `build/packaging-link`, which drops
-`src/remote/`) when a source or build-system path did, `plugin`
+`src/remote/`; it then judges the size of the program it linked) when a source or build-system
+path did, `plugin`
 when `moonraker-plugin/` did, `python` whole for `scripts/` and the data it reads and only
 its C++-reading files for a change to `src/` or `include/`. No step compiles the ESP32
 firmware: CI's `esp32-build` job (`.github/workflows/esp32-build.yml`) is the ESP32 check.
@@ -1081,6 +1084,62 @@ app's C++ and XML, the C++ and pytest suites and docs runs a product file only w
 file names a changed path or drives the built app. A docs-only change builds nothing and
 runs the quality gates whose `QC_TRIGGER` its paths match, plus the untriggered ones (`HELIX_QC_CHANGED_FROM`); a tests-only change runs its tests and the
 quality sweep.
+
+### Package size
+
+`scripts/package_size.py` (#2464) keeps the packages from growing without anyone deciding to
+accept it. The limits are one file, `scripts/package_size_limits.tsv`:
+
+- **Growth.** One landing may add 64 KB to a package unremarked. Up to 256 KB is a warning. Past
+  that it fails, unless commits since the last kept numbers allow it with
+  `Package-size: +400 KB, <reason>`. The amounts add up, and growth above their sum still fails;
+  the failure prints the line to paste. The ESP32 image's `Size:` line does not count here. The
+  report names what grew, on which packages, and the largest files behind it.
+- **No package, no pass.** A platform with a `files/` row and no zip is an error, and so is a
+  GitHub run with no kept number to compare with. For the first run ever, set the repository
+  variable `GROWTH_GATE_FIRST_RUN` to `true`; delete it once main has kept its numbers.
+- **Ceilings**, one per package. No reason passes one. Only Preston raises or adds a row, in a commit with
+  `Package-size-ceiling: approved by Preston, <reason>`. A row more than 3 MB above its package is
+  reported. Lowering needs no approval.
+
+| Where | What it judges |
+|---|---|
+| `make land-gate`, step `package-size` | Every Linux package without its program: `make package-files`, which is the release's own `release-package` with the compiled half left out. About 30 seconds; the first run after a picture changed renders them, about a minute more |
+| `make land-gate`, step `packaging-link` | Code and data of the release-flag program it links, against this machine's own earlier number for the same compiler |
+| `package-size.yml`, on `main` and `train/**` | The same packages plus the APK's assets, as Gradle stages them |
+| `build.yml`, job `program-size`, on `main` | Code and data of the program Build links on Ubuntu |
+| `release.yml` | The real zips, APKs and AAB, before the draft release and the R2 upload |
+
+What each misses: neither program is a device's. Both are x86-64, and GitHub's has the mocks and
+the ctl server in, so they show growth and not a board's size. `make armv7-docker` output can be
+compared by hand (`size build/armv7/bin/helix-screen`). A device program is judged at a release,
+inside its package.
+
+A green run on `main` keeps its numbers in git notes on the commit (`refs/notes/package-size`),
+which never expire. They are the next run's baseline and the trend:
+
+```bash
+scripts/package_size.py files                      # judge this tree
+scripts/package_size.py trend                      # what each landing left the packages at
+scripts/package_size.py trend files/pi "files/pi/unit pictures"
+scripts/package_size.py release releases/          # judge finished packages
+```
+
+The weekly ratchet report prints the trend too.
+
+**After a cleanup, lower every ceiling with one command** and commit the limits file:
+
+```bash
+ANDROID_HOME=<sdk> scripts/package_size.py lower   # name releases/ too when it holds real packages
+```
+
+It measures this tree and brings each row down to its size plus 1 MB. It never raises one.
+Without `ANDROID_HOME` it leaves Android's rows alone and says so. A `package/` row with no
+finished package named goes down by what its files lost, so it keeps the program size it was
+set with; a `program/` row comes from the newest kept number.
+
+`scripts/growth_gate.py` holds what this gate shares with the other growth gates: the kept
+numbers, the search for the baseline, the limits file and the reason lines.
 
 ### Test Harness
 

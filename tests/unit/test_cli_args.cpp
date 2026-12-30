@@ -1,14 +1,6 @@
 // Copyright (C) 2025-2026 356C LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/**
- * @file test_cli_args.cpp
- * @brief Unit tests for CLI argument struct helpers
- *
- * Tests the CliArgs struct defaults and parse_cli_args() for flags that do
- * not require graphics or printer state.
- */
-
 #include "../test_helpers/scoped_runtime_config.h"
 #include "cli_args.h"
 #include "runtime_config.h"
@@ -76,6 +68,8 @@ TEST_CASE("parse_cli_args: detect and remote-control flags", "[cli_args][detect]
     CHECK(args.detect_printer);
     CHECK(args.detect_host == "127.0.0.1");
     CHECK(args.detect_port == 7125);
+    REQUIRE(parse({"helix-screen", "--send-debug-bundle"}, args));
+    CHECK(args.send_debug_bundle);
 }
 
 // Screen size parsing

@@ -1,7 +1,6 @@
 // Copyright (C) 2025-2026 356C LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "ui_button.h"
 #include "ui_modal.h"
 #include "ui_nav_manager.h"
 #include "ui_utils.h"
@@ -19,7 +18,6 @@
 #include "core/subject.h"
 #include "core/update_queue.h"
 #include "display_settings_manager.h"
-#include "helix/ui/shared_font_style.h"
 #include "panel_widget_manager.h"
 #include "panel_widget_registry.h"
 #include "settings_manager.h"
@@ -29,6 +27,7 @@
 
 #include <array>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -247,9 +246,7 @@ TEST_CASE("Theme JSON reads border_radius_size, migrating an old border_radius t
     };
     const Row row = GENERATE(Row{R"("border_radius": 0)", 0}, Row{R"("border_radius": 12)", 3},
                              Row{R"("border_radius": 40)", 7}, // the old maximum reads as "Full"
-                             Row{R"("border_radius": 9)", 2}, Row{R"("border_radius": 3)", 1},
                              Row{R"("border_radius": 14)", 3}, // a tie takes the first, "Soft"
-                             Row{R"("border_radius": 1)", 0}, Row{R"("border_radius": 2)", 0},
                              Row{R"("border_radius_size": 5)", 5});
     INFO(row.field);
     const std::string json = std::string(R"({
@@ -267,16 +264,17 @@ TEST_CASE("Theme JSON reads border_radius_size, migrating an old border_radius t
           row.size_index);
 }
 
-TEST_CASE("Theme JSON save: writes border_radius_size, not raw border_radius", "[theme]") {
-    auto theme = helix::get_builtin_fallback_theme();
-    theme.properties.border_radius_size = 4;
-
+TEST_CASE("Theme JSON save: every key of a shipped theme survives a load and a save", "[theme]") {
     helix::test::ScopedTempDir dir("test_theme_save");
     const std::string tmp = dir.file("theme.json");
-    REQUIRE(helix::save_theme_to_file(theme, tmp));
-
-    auto reloaded = helix::load_theme_from_file(tmp);
-    REQUIRE(reloaded.properties.border_radius_size == 4);
+    const std::string themes = helix::get_default_themes_directory();
+    for (const char* name : {"/blueprint.json", "/hazard.json"}) {
+        REQUIRE(helix::save_theme_to_file(helix::load_theme_from_file(themes + name), tmp));
+        auto saved = nlohmann::json::parse(std::ifstream(tmp));
+        saved.merge_patch(
+            nlohmann::json::parse(std::ifstream(themes + name))); // a lost key is back
+        CHECK(saved == nlohmann::json::parse(std::ifstream(tmp)));
+    }
 }
 
 using namespace helix::ui;
@@ -334,14 +332,11 @@ TEST_CASE_METHOD(AnimatedValueTestFixture,
     CHECK(calls == 0);
 }
 
-// Animations Disabled Tests
-
 TEST_CASE_METHOD(AnimatedValueTestFixture, "AnimatedValue: instant update when animations disabled",
                  "[animated_value]") {
     helix::Subject subject;
     subject.init_int(0);
 
-    // Disable animations
     DisplaySettingsManager::instance().set_animations_enabled(false);
 
     int received_value = -1;

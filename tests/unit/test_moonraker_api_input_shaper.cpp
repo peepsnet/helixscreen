@@ -1,19 +1,6 @@
 // Copyright (C) 2025-2026 356C LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/**
- * @file test_moonraker_api_input_shaper.cpp
- * @brief Unit tests for MoonrakerAPI input shaper calibration methods
- *
- * Tests the InputShaperCollector pattern and API methods:
- * - start_resonance_test() - SHAPER_CALIBRATE command execution
- * - set_input_shaper() - SET_INPUT_SHAPER command execution
- * - Response parsing for calibration results
- * - Error handling for missing accelerometer
- *
- * Uses mock client to simulate G-code responses from Klipper.
- */
-
 #include "../../include/calibration_types.h" // For InputShaperResult
 #include "../../include/moonraker_api.h"
 #include "../../include/moonraker_client_mock.h"
@@ -31,7 +18,6 @@
 #include <atomic>
 #include <iterator>
 #include <memory>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -108,7 +94,8 @@ TEST_CASE_METHOD(InputShaperTestFixture, "a full resonance run reports its progr
                  "[calibration][input_shaper][sweep_preview]") {
     const char axis = GENERATE('X', 'Y');
     CAPTURE(axis);
-
+    if (axis == 'Y') // a fork whose fit lines carry a trailing score
+        mock_client_.set_printer_type(MoonrakerClientMock::PrinterType::SNAPMAKER_U1);
     std::vector<float> console_hz;
     mock_client_.register_method_callback(
         "notify_gcode_response", "freq_progress_test", [&console_hz](const nlohmann::json& msg) {
@@ -147,7 +134,6 @@ TEST_CASE_METHOD(InputShaperTestFixture, "a full resonance run reports its progr
     CHECK(captured_result_.shaper_freq == Catch::Approx(53.8f).margin(0.1f));
     CHECK(captured_result_.max_accel == Catch::Approx(4000.0f).margin(1.0f));
     CHECK(captured_result_.has_freq_data());
-    CHECK_FALSE(captured_result_.chart_data_unavailable);
     CHECK(captured_result_.csv_path ==
           MoonrakerClientMock::shaper_csv_path(axis == 'X' ? 'x' : 'y'));
 

@@ -18,9 +18,7 @@
 #include "ams_state.h"
 #include "ams_types.h"
 #include "cfs_daemon_sync.h"
-#include "core/observer_factory.h"
 #include "core/update_queue.h"
-#include "helix-xml/src/xml/lv_xml.h"
 #include "indx_contract.h"
 #include "lane_observation.h"
 #include "lane_source_store.h"
@@ -41,7 +39,6 @@
 #include <vector>
 
 #include "../catch_amalgamated.hpp"
-#include "hv/json.hpp"
 
 using namespace helix;
 
@@ -304,6 +301,7 @@ TEST_CASE_METHOD(LVGLTestFixture,
                  "[ams][happy_hare][dryer][drying_cycle][reactor_clock]") {
     WiredBackend<AmsBackendHappyHareTestHelper> backend;
     backend.initialize_test_gates(4);
+    HappyHareTestAccess::dryer_info(backend).supported = true;
     double local_now = 5000.0;
     HappyHareTestAccess::local_clock(backend) = [&local_now] { return at(local_now); };
     REQUIRE(backend.start().success());

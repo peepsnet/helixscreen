@@ -22,12 +22,12 @@
 #include "lvgl.h"
 #include "lvgl_ui_test_fixture.h"
 #include "moonraker_api_mock.h"
-#include "post_op_cooldown_manager.h"
 #include "preflight_validator.h"
 #include "printer_print_state.h"
 #include "printer_state.h"
 #include "spoolman_types.h" // SpoolInfo + apply_spool_to_slot (the picker-side writer)
 #include "test_helpers/backend_harness.h"
+#include "test_helpers/held_clear_test_access.h"
 #include "test_helpers/registered_backend.h"
 #include "test_helpers/seeded_override.h"
 #include "tool_state.h"
@@ -35,7 +35,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <unistd.h>
 
 #include "../catch_amalgamated.hpp"
 #include "hv/json.hpp"
@@ -415,6 +414,10 @@ TEST_CASE_METHOD(SnapmakerFixture, "Snapmaker clears a record only for a differe
             CHECK(baseline == (f.baseline ? std::optional<std::string>{f.baseline} : std::nullopt));
         }
 
+        // Another tag's UID clears at once; a reading without one may be another client's write.
+        CHECK(SnapmakerTestAccess::get_override(backend, 0).has_value() ==
+              (row.kept || row.frames.back().uid.empty()));
+        helix::HeldClearTestAccess::pass_delay(backend);
         CHECK(SnapmakerTestAccess::get_override(backend, 0).has_value() == row.kept);
         CHECK(mock_printer.client.mock_db_get("lane_data", "T0").is_null() != row.kept);
         if (!row.kept) {

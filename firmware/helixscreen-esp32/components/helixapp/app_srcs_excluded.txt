@@ -68,6 +68,8 @@ src/network/wifi_backend_mock.cpp  # not in the v1 Core+AMS cut
 src/network/wifi_backend_netd.cpp  # not in the v1 Core+AMS cut
 src/network/wifi_backend_networkmanager.cpp  # not in the v1 Core+AMS cut
 src/network/wifi_backend_wpa_supplicant.cpp  # not in the v1 Core+AMS cut
+src/network/wifi_backend_wpa_supplicant_join.cpp  # not in the v1 Core+AMS cut
+src/network/wifi_backend_wpa_supplicant_parsing.cpp  # not in the v1 Core+AMS cut
 src/network/wifi_wpa_ctrl_io.cpp  # not in the v1 Core+AMS cut
 src/network/wifi_dhcp_client.cpp  # the wpa_supplicant backend's DHCP client; ESP-IDF runs its own
 src/network/wifi_regdomain.cpp  # not in the v1 Core+AMS cut
@@ -90,6 +92,7 @@ src/application/cjk_filename_glyphs.cpp  # HELIX_HAS_CJK=0: the firmware ships n
 src/application/color_transform.cpp  # not in the v1 Core+AMS cut
 src/application/demo_overlays.cpp  # not in the v1 Core+AMS cut
 src/application/detect_printer_cmd.cpp  # not in the v1 Core+AMS cut
+src/application/send_bundle_cmd.cpp  # a command line one-shot; the firmware has none
 src/application/discovery_steps.cpp  # desktop tail: update checker, telemetry, wizard prompts, timelapse; the firmware runs discovery_steps_core.cpp
 src/application/display_manager.cpp  # display backends and init(); the firmware compiles display_manager_sleep.cpp and adopts its board display in display_esp.cpp
 src/application/sleep_input_wait.cpp  # parks fd-backed Linux input timers while asleep; the K-Touch reads touch from a queue, not an fd
@@ -105,6 +108,7 @@ src/application/error_classify.cpp  # not in the v1 Core+AMS cut
 src/application/gcode_error_router.cpp  # not in the v1 Core+AMS cut
 src/application/gcode_narration_router.cpp  # not in the v1 Core+AMS cut
 src/application/gcode_response_routing.cpp  # not in the v1 Core+AMS cut
+src/application/bundle_console_command.cpp  # owned by gcode_response_routing; sends through the debug bundle
 src/application/event_journal_recorder.cpp  # owned by gcode_response_routing; reads klippy.log through the debug bundle
 src/application/hardware_setup_prompter.cpp  # not in the v1 Core+AMS cut
 src/application/lan_client_auth_router.cpp  # not in the v1 Core+AMS cut
@@ -155,7 +159,9 @@ src/calibration/sweep_response_estimator.cpp  # not in the v1 Core+AMS cut
 src/calibration/skew_ring.cpp  # not in the v1 Core+AMS cut
 src/calibration/skew_save.cpp  # not in the v1 Core+AMS cut
 src/calibration/skew_ring_print.cpp  # calibration print; the image ships no ring toolpaths
+src/calibration/max_flow_test.cpp  # calibration print; its screen is not in the v1 Core+AMS cut
 src/calibration/skew_ring_session.cpp  # not in the v1 Core+AMS cut
+src/calibration/toolpath_print.cpp  # calibration print; the image ships no toolpaths
 src/calibration/sweep_synth.cpp  # not in the v1 Core+AMS cut
 src/helix_splash.cpp  # not in the v1 Core+AMS cut
 src/helix_watchdog.cpp  # not in the v1 Core+AMS cut
@@ -235,7 +241,12 @@ src/diagnostics/crash_handler.cpp  # not in the v1 Core+AMS cut
 src/diagnostics/crash_record.cpp  # not in the v1 Core+AMS cut
 src/diagnostics/crash_history.cpp  # not in the v1 Core+AMS cut
 src/diagnostics/crash_reporter.cpp  # not in the v1 Core+AMS cut
+src/diagnostics/bundle_send_limiter.cpp  # used only by the debug bundle collector
 src/diagnostics/debug_bundle_collector.cpp  # not in the v1 Core+AMS cut
+src/diagnostics/debug_bundle_collector_crash.cpp  # not in the v1 Core+AMS cut
+src/diagnostics/debug_bundle_collector_logs.cpp  # not in the v1 Core+AMS cut
+src/diagnostics/debug_bundle_collector_moonraker.cpp  # not in the v1 Core+AMS cut
+src/diagnostics/text_sanitizer.cpp  # not in the v1 Core+AMS cut
 src/diagnostics/diag_upload_gate.cpp  # not in the v1 Core+AMS cut
 src/settings/helix_cache_dir.cpp  # firmware provides its own get_helix_cache_dir in helixapp_platform_stubs2.cpp
 src/diagnostics/helix_display_telemetry.cpp  # not in the v1 Core+AMS cut
@@ -272,12 +283,24 @@ src/sound/sound_synthesis.cpp  # not in the v1 Core+AMS cut
 src/update/install_provenance.cpp  # telemetry, the startup config relink and plugin self-heal, which read /etc service definitions the firmware has none of
 src/platform/install_root_cwd.cpp  # chdir() into the install tree; ESP-IDF has no chdir() and the firmware has no install tree
 src/diagnostics/telemetry_manager.cpp  # not in the v1 Core+AMS cut
+src/diagnostics/telemetry_manager_context.cpp  # not in the v1 Core+AMS cut
+src/diagnostics/telemetry_manager_crash.cpp  # not in the v1 Core+AMS cut
+src/diagnostics/telemetry_manager_events.cpp  # not in the v1 Core+AMS cut
+src/diagnostics/telemetry_manager_observers.cpp  # not in the v1 Core+AMS cut
+src/diagnostics/telemetry_manager_snapshots.cpp  # not in the v1 Core+AMS cut
+src/diagnostics/telemetry_manager_usage.cpp  # not in the v1 Core+AMS cut
 src/diagnostics/telemetry_outcomes.cpp  # telemetry only, not in the v1 Core+AMS cut
 src/diagnostics/usage_history.cpp  # telemetry only, not in the v1 Core+AMS cut
 src/network/tls_trust.cpp  # the concrete libhv client; the firmware has no TLS
 src/sound/tracker_module_mod.cpp  # not in the v1 Core+AMS cut
 src/sound/tracker_player.cpp  # not in the v1 Core+AMS cut
 src/update/update_checker.cpp  # not in the v1 Core+AMS cut
+src/update/update_checker_archive.cpp  # not in the v1 Core+AMS cut
+src/update/update_checker_download.cpp  # not in the v1 Core+AMS cut
+src/update/update_checker_fetch.cpp  # not in the v1 Core+AMS cut
+src/update/update_checker_install.cpp  # not in the v1 Core+AMS cut
+src/update/update_checker_moonraker.cpp  # not in the v1 Core+AMS cut
+src/update/update_checker_release.cpp  # not in the v1 Core+AMS cut
 src/update/update_gate.cpp  # not in the v1 Core+AMS cut
 src/update/helix_verify.cpp  # helix-verify's command line, an installer tool for Linux printers
 src/update/update_rollback.cpp  # the firmware updates by OTA; the in-app installer it backs is off the firmware
@@ -318,6 +341,7 @@ src/ui/filament/ui_ams_path_sensors_overlay.cpp  # kept off the K-Touch image fo
 src/printer/ams_path_sensors.cpp  # kept off the K-Touch image for size: AMS display polish (#1918)
 src/printer/ams_state_path_sensors.cpp  # kept off the K-Touch image for size: AMS display polish (#1918)
 src/ui/ui_language_refresh.cpp  # not in the v1 Core+AMS cut
+src/ui/debug/ui_freeze_question.cpp  # asks about freeze_report.cpp's file, started from application.cpp, both off the firmware
 src/ui/notify/ui_crash_report_modal.cpp  # not in the v1 Core+AMS cut
 src/ui/notify/ui_fatal_error.cpp  # not in the v1 Core+AMS cut
 src/ui/notify/ui_volume_hud.cpp  # not in the v1 Core+AMS cut
@@ -327,6 +351,7 @@ src/ui/printers/ui_overlay_printer_image_tagger.cpp  # compiled out by HELIX_HAS
 src/printer/printer_dashboard_model.cpp  # the Printers dashboard: the K-Touch keeps the switcher menu
 src/printer/printer_peek.cpp  # the Printers dashboard: the K-Touch keeps the switcher menu
 src/ui/printers/ui_printer_dashboard_overlay.cpp  # the Printers dashboard: the K-Touch keeps the switcher menu
+src/ui/components/ui_bt_device_list.cpp  # behind the Bluetooth settings screens, not in the v1 Core+AMS cut
 src/ui/components/ui_overlay_qr_scanner.cpp  # not in the v1 Core+AMS cut
 src/ui/print/ui_overlay_timelapse_install.cpp  # scope decision 2026-08-12: unreachable while ESP discovery omits server.info#2; re-adding requires restoring these TUs + verifying flash budget
 src/ui/print/ui_overlay_timelapse_settings.cpp  # scope decision 2026-08-12: unreachable while ESP discovery omits server.info#2; re-adding requires restoring these TUs + verifying flash budget
@@ -474,6 +499,9 @@ src/ui/calibration/ui_rotation_distance_sketch.cpp  # not in the v1 Core+AMS cut
 src/ui/calibration/skew_ring_runner.cpp  # not in the v1 Core+AMS cut
 src/ui/calibration/skew_save_runner.cpp  # not in the v1 Core+AMS cut
 src/ui/macro_edit_ui.cpp  # the config reader and preview wording of the screens that edit a macro
+src/ui/calibration/toolpath_printer.cpp  # prints the shipped toolpaths, which the image leaves out
+src/ui/calibration/ui_max_flow_test_overlay.cpp  # the max flow test print; not in the v1 cut
+src/ui/calibration/ui_test_cube_overlay.cpp  # prints the shipped toolpaths, which the image leaves out
 src/ui/calibration/ui_skew_ring_overlay.cpp  # not in the v1 Core+AMS cut
 src/ui/calibration/ui_skew_ring_sketch.cpp  # not in the v1 Core+AMS cut
 src/content/user_icons.cpp  # HELIX_HAS_IMAGE_ICONS=0: no writable user icon folder
@@ -500,6 +528,7 @@ src/ui/filament/ui_ams_pause_countdown.cpp  # kept off the K-Touch image for siz
 src/printer/spool_registry.cpp  # reads records through the Spoolman spool parser (src/api/moonraker_spoolman_api.cpp, excluded above); no ESP32 screen reads the registry yet
 src/spoolman/spool_source.cpp  # picks the source for the spool panel, which this image drops (ui_panel_spoolman.cpp)
 src/spoolman/spool_source_spoolman.cpp  # the Spoolman source for the spool panel, which this image drops; reaches the dropped spoolman_slot_saver.cpp
+src/spoolman/spool_recolor.cpp  # recolors a Spoolman spool for the dropped spoolman_slot_saver.cpp and spool_source_spoolman.cpp, its only callers
 src/spoolman/spool_source_registry.cpp  # the registry source for the spool panel, which this image drops; reads records through spool_registry.cpp (excluded above); helixapp_platform_stubs2.cpp supplies the session hooks the tag service calls
 src/spoolman/local_spool_links.cpp  # lanes linked to the registry's spools; reads them through spool_source_registry.cpp (excluded above); helixapp_platform_stubs2.cpp says this image links none
 src/spoolman/local_spool_export.cpp  # the copy of local spools to Spoolman; reads them through spool_source_registry.cpp (excluded above); helixapp_platform_stubs2.cpp says this image offers none

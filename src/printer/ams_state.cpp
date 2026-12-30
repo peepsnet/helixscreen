@@ -13,6 +13,7 @@
 
 #include "ams_state.h"
 
+#include "ams_active_spool_switcher.h"
 #include "ams_backend_registry.h"
 #include "ams_bypass_policy.h"
 #include "ams_dryer.h"
@@ -47,6 +48,7 @@
 #include "filament_database.h"
 #include "filament_display_name.h"
 #include "filament_sensor_manager.h"
+#include "format_utils.h"
 #include "helix_lvgl_anomaly.h"
 #include "helix_psram_attr.h"
 #include "i_moonraker_api.h"
@@ -126,9 +128,10 @@ std::pair<std::string, std::string> head_card_lines(const helix::SlotInfo& slot,
                                                     const helix::SpoolIdentity* identity) {
     const helix::FilamentLabelParts parts = helix::resolve_filament_label_parts(
         without_tool_name_as_spool_name(slot), identity, /*color_fallback=*/{});
-    std::string colour = slot.color_name.empty()
-                             ? std::string(helix::ams::slot_color_name(slot.color_rgb))
-                             : slot.color_name;
+    std::string colour =
+        slot.color_name.empty()
+            ? std::string(helix::ams::slot_color_name(slot.color_rgb, slot.translucent))
+            : slot.color_name;
     // A name that is only the colour says nothing the second line does not.
     const bool named = !parts.name.empty() && parts.name != slot.color_name;
     std::string top = named ? parts.name : parts.material;
@@ -308,8 +311,24 @@ AmsState::~AmsState() {
     registry_.release_all();
 }
 
+void AmsState::drop_unstated_switchers(const nlohmann::json& whole_status) {
+    for (const auto& backend : registry_.backends()) {
+        if (auto* report = backend ? backend->as<IActiveSpoolSwitcherReport>() : nullptr) {
+            report->drop_unstated_switchers(whole_status);
+        }
+    }
+}
+
 void AmsState::init_backend_from_hardware(const helix::PrinterDiscovery& hardware,
                                           IMoonrakerAPI* api, IMoonrakerClient* client) {
+    // A backend outlives a Klipper restart, which can remove the object that said it
+    // switches the active spool.
+    for (const auto& backend : registry_.backends()) {
+        if (auto* report = backend ? backend->as<IActiveSpoolSwitcherReport>() : nullptr) {
+            report->retain_switchers(hardware.printer_objects());
+        }
+    }
+
     const auto& systems = hardware.detected_ams_systems();
     if (systems.empty()) {
         spdlog::debug("[AMS State] No AMS systems detected, skipping");
@@ -560,7 +579,7 @@ void AmsState::reset_backend_subjects() {
         lv_subject_set_int(&env_ind_drying_active_[i], 0);
         lv_subject_set_string(&env_ind_drying_text_[i], "");
     }
-    mirror_detail_env_subjects(nullptr, nullptr);
+    mirror_detail_env_subjects({});
 
     // Lanes, the loaded card, dryer, clog meter and endless spool, through the same
     // empty-state paths the sync uses.
@@ -1518,17 +1537,30 @@ void AmsState::sync_unit_environment(AmsBackend* backend, const AmsSystemInfo& i
         lv_subject_set_int(&env_ind_drying_active_[i], 0);
     }
 
-    mirror_detail_env_subjects(backend, &info);
+    // The detail mirror takes its unit's value whatever that unit's index, so one past
+    // the per-unit subject cap shows its own readings.
+    UnitEnvIndicator detail;
+    for (size_t k = 0; k < info.units.size(); ++k) {
+        if (info.units[k].unit_index == detail_env_unit_) {
+            detail = indicators[k];
+            break;
+        }
+    }
+    mirror_detail_env_subjects(detail);
 }
 
 AmsState::UnitEnvIndicator AmsState::compute_unit_env_indicator(AmsBackend* backend,
                                                                 const AmsUnit& unit) {
     UnitEnvIndicator out;
     const bool has_env = unit.environment.has_value();
+    // No temperature reading is an em-dash: a drying-capable unit's indicator stays
+    // tappable, and a unit with only a humidity sensor does not read as 0 degrees.
+    out.temp_text =
+        has_env && unit.environment->has_temperature()
+            ? units::format_display_temp(static_cast<int>(unit.environment->temperature_c))
+            : "\xE2\x80\x94";
     char buf[kEnvIndTextBufSize];
     if (has_env) {
-        out.temp_text =
-            units::format_display_temp(static_cast<int>(unit.environment->temperature_c));
         snprintf(buf, sizeof(buf), "%d%%", static_cast<int>(unit.environment->humidity_pct));
         out.humidity_text = buf;
         if (unit.environment->has_humidity)
@@ -1557,10 +1589,6 @@ AmsState::UnitEnvIndicator AmsState::compute_unit_env_indicator(AmsBackend* back
             else if (humidity_pct > most_restrictive_good)
                 out.humidity_status = 1;
         }
-    } else {
-        // No live reading: an em-dash keeps a drying-capable unit's indicator
-        // tappable instead of showing a blank temperature.
-        out.temp_text = "\xE2\x80\x94";
     }
 
     // Reachable with live environment data OR a supported dryer: a dryer-capable
@@ -1574,12 +1602,8 @@ AmsState::UnitEnvIndicator AmsState::compute_unit_env_indicator(AmsBackend* back
         // Compact countdown for the small indicator; none for a time left nobody reports.
         const int left = dryer.known_remaining_min();
         if (left >= 0) {
-            char drying_buf[kEnvIndDryingBufSize];
-            if (left >= 60)
-                snprintf(drying_buf, sizeof(drying_buf), "%d:%02d", left / 60, left % 60);
-            else
-                snprintf(drying_buf, sizeof(drying_buf), "%d min", left);
-            out.drying_text = drying_buf;
+            out.drying_text =
+                left >= 60 ? helix::format::hours_minutes(left) : fmt::format("{} min", left);
         }
     }
     return out;
@@ -1762,10 +1786,13 @@ bool AmsState::write_slot_subjects(AmsBackend& backend, int slot_index, const Sl
         changed = true;
     }
 
-    // Measured remaining length, "" when the backend publishes none. The slot
-    // shows it under its material; weight has its own surfaces.
-    std::string remaining = slot.remaining_length_display();
+    // What is left on the spool, for the line under the slot's material.
+    const std::string remaining = slot.remaining_lane_text();
     if (strcmp(lv_subject_get_string(&slot_remaining_[slot_index]), remaining.c_str()) != 0) {
+        // The first line in a unit, or its last gone, lays the unit's labels out again.
+        if (remaining.empty() || lv_subject_get_string(&slot_remaining_[slot_index])[0] == '\0') {
+            changed = true;
+        }
         lv_subject_set_string(&slot_remaining_[slot_index], remaining.c_str());
     }
 
@@ -1915,22 +1942,6 @@ void AmsState::on_backend_event(const std::string& event, const std::string& dat
         // so an optimistic action held over the backend's silence ends with it.
         queue_sync(true, -1, /*ends_operation=*/true);
         spdlog::warn("[AMS State] Backend error - {}", data);
-    } else if (event == AmsBackend::kEventOperationIgnored) {
-        spdlog::warn("[AMS State] Firmware answered without starting: {}", data);
-        helix::ui::queue_update("AmsState::operation_ignored", []() {
-            if (ams_state_detail::shutting_down()) {
-                return;
-            }
-            auto& ams = AmsState::instance();
-            ams.release_optimistic_action();
-            ams.sync_from_backend();
-            ams.bump_data_revision();
-            lv_subject_set_int(&ams.ams_operation_ignored_,
-                               lv_subject_get_int(&ams.ams_operation_ignored_) + 1);
-        });
-    } else if (event == AmsBackend::kEventAttentionRequired) {
-        queue_sync(true, -1);
-        spdlog::warn("[AMS State] Attention required - {}", data);
     } else if (event == AmsBackend::kEventEndlessSpoolRefused) {
         // The switch flipped itself on the tap; the backend's state never moved,
         // so an unchanged set would not notify. Re-announce it.
@@ -2038,26 +2049,19 @@ std::shared_ptr<const AmsSystemInfo> AmsState::system_info() const {
 void AmsState::set_detail_env_unit(int unit) {
     assert_main_thread();
     detail_env_unit_ = unit;
-    if (auto* backend = get_backend()) {
-        const AmsSystemInfo info = backend->get_system_info();
-        mirror_detail_env_subjects(backend, &info);
-    } else {
-        mirror_detail_env_subjects(nullptr, nullptr);
-    }
-}
-
-void AmsState::mirror_detail_env_subjects(AmsBackend* backend, const AmsSystemInfo* info) {
-    // Computed straight from the detail unit's data, so any unit index shows its own
-    // readings regardless of the per-unit subject cap.
     UnitEnvIndicator e;
-    if (backend && info) {
-        for (const auto& unit : info->units) {
-            if (unit.unit_index == detail_env_unit_) {
-                e = compute_unit_env_indicator(backend, unit);
+    if (auto* backend = get_backend()) {
+        for (const auto& u : backend->get_system_info().units) {
+            if (u.unit_index == detail_env_unit_) {
+                e = compute_unit_env_indicator(backend, u);
                 break;
             }
         }
     }
+    mirror_detail_env_subjects(e);
+}
+
+void AmsState::mirror_detail_env_subjects(const UnitEnvIndicator& e) {
     set_string_if_changed(&env_ind_detail_temp_text_, e.temp_text);
     set_string_if_changed(&env_ind_detail_humidity_text_, e.humidity_text);
     lv_subject_set_int(&env_ind_detail_humidity_, e.humidity_x10);
@@ -2667,7 +2671,8 @@ void AmsState::sync_current_loaded_from_backend(const AmsSystemInfo& primary_inf
     last_synced_filament_loaded_ = filament_loaded;
     // Each load re-asserts its spool: the server's active spool may have been
     // cleared since this lane last loaded (a print's end, another client).
-    if (loaded_identity_changed) {
+    // Whatever else switches the spool moves it, so the load is asserted again once it stops.
+    if (loaded_identity_changed || helix::printer_switches_active_spool_now()) {
         last_synced_spoolman_id_ = 0;
     }
 
@@ -2691,7 +2696,7 @@ void AmsState::sync_current_loaded_from_backend(const AmsSystemInfo& primary_inf
             auto ext_identity = SpoolmanManager::find_identity(ext.spoolman_id);
             std::string label = helix::resolve_filament_label(
                 ext, ext_identity ? &*ext_identity : nullptr,
-                helix::ams::slot_color_name(ext.color_rgb), lv_tr("External"));
+                helix::ams::slot_color_name(ext.color_rgb, ext.translucent), lv_tr("External"));
             set_current_material_text(label.c_str());
             // The bypass feeding is its spool's load: assert it as the active
             // spool the way a lane load does. A link saved while the bypass
@@ -2776,9 +2781,9 @@ void AmsState::sync_current_loaded_from_backend(const AmsSystemInfo& primary_inf
                 lv_subject_set_string(&current_slot_text_, top.c_str());
             }
         } else {
-            std::string label =
-                helix::resolve_filament_label(slot_info, identity ? &*identity : nullptr,
-                                              helix::ams::slot_color_name(slot_info.color_rgb));
+            std::string label = helix::resolve_filament_label(
+                slot_info, identity ? &*identity : nullptr,
+                helix::ams::slot_color_name(slot_info.color_rgb, slot_info.translucent));
             set_current_material_text(label.c_str());
         }
 
@@ -2816,7 +2821,8 @@ void AmsState::sync_current_loaded_from_backend(const AmsSystemInfo& primary_inf
 // Slot edit commit (single authority for spool assignment changes)
 
 void AmsState::clear_active_spool_if(int spool_id) {
-    if (api_ == nullptr || spool_id <= 0) {
+    // A component that reports it switches the active spool clears it itself (SPEC.md §6.3).
+    if (api_ == nullptr || spool_id <= 0 || helix::component_switches_active_spool_now()) {
         return;
     }
     api_->spoolman().get_spoolman_status(
@@ -2903,13 +2909,17 @@ AmsError AmsState::drop_slot_record(int slot_index) {
         SpoolmanManager::invalidate_identity(spool);
     }
     backend->clear_slot_override(slot_index);
+    backend->on_spool_replaced(slot_index);
     sync_from_backend();
     return AmsErrorHelper::success();
 }
 
 AmsError AmsState::undo_slot_edit(int slot_index, const SlotInfo& after, const SlotInfo& before) {
     undoing_slot_ = slot_index;
-    const AmsError err = commit_slot_edit(slot_index, after, before, SlotEditOrigin::User);
+    // The filament goes back; the tool the lane serves is not the edit's to restore.
+    SlotInfo restored = before;
+    restored.mapped_tool = after.mapped_tool;
+    const AmsError err = commit_slot_edit(slot_index, after, restored, SlotEditOrigin::User);
     undoing_slot_ = -1;
     return err;
 }
@@ -2944,23 +2954,8 @@ AmsError AmsState::commit_slot_edit_unrecorded(int slot_index, const SlotInfo& o
                         lv_tr("Loading lane details. Try again in a moment."));
     }
 
-    // S1 — server-side active spool (fire-and-forget, warn on failure). The
-    // active spool is the one feeding the toolhead, so only an edit on the
-    // loaded lane sets or clears it. It sets one unless the printer takes the
-    // link itself (helix_sets_active_spool_on_edit). An unlink clears the
-    // spool it unlinked whoever switches spools, since no firmware drops a
-    // link Moonraker holds.
-    if (api_ && backend->slot_is_actively_loaded(slot_index)) {
-        if (info.spoolman_id > 0 && helix_sets_active_spool_on_edit(backend)) {
-            api_->spoolman().set_active_spool(
-                info.spoolman_id, []() {},
-                [](const MoonrakerError& err) {
-                    spdlog::warn("[AmsState] Failed to set active spool: {}", err.message);
-                });
-        } else if (info.spoolman_id == 0) {
-            clear_active_spool_if(original.spoolman_id);
-        }
-    }
+    // Read before the write below, which may move what the lane reports.
+    const bool on_loaded_lane = backend->slot_is_actively_loaded(slot_index);
 
     // S6 — stale identity otherwise survives until a server 404
     if (original.spoolman_id > 0 && original.spoolman_id != info.spoolman_id) {
@@ -2975,6 +2970,25 @@ AmsError AmsState::commit_slot_edit_unrecorded(int slot_index, const SlotInfo& o
     // error still returns below, so the caller's toast still shows.
     if (!err.success() && !err.partially_applied) {
         return err;
+    }
+
+    // S1 — server-side active spool (fire-and-forget, warn on failure). The
+    // active spool is the one feeding the toolhead, so only an edit on the
+    // loaded lane sets or clears it, and only once the backend takes the edit: a
+    // refused one changes nothing. It sets one unless the printer takes the
+    // link itself (helix_sets_active_spool_on_edit). An unlink clears the
+    // spool it unlinked whoever switches spools, since no firmware drops a
+    // link Moonraker holds.
+    if (api_ && on_loaded_lane) {
+        if (info.spoolman_id > 0 && helix_sets_active_spool_on_edit(backend)) {
+            api_->spoolman().set_active_spool(
+                info.spoolman_id, []() {},
+                [](const MoonrakerError& err) {
+                    spdlog::warn("[AmsState] Failed to set active spool: {}", err.message);
+                });
+        } else if (info.spoolman_id == 0) {
+            clear_active_spool_if(original.spoolman_id);
+        }
     }
 
     // S4 + S7

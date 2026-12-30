@@ -49,13 +49,38 @@ class DatabaseAPI : public MoonrakerAPI {
         }
     }
     void database_post_item(const std::string& ns, const std::string& key, const json& value,
-                            helix::SharedCallback<void()> on_success, ErrorCallback) override {
+                            helix::SharedCallback<void()> on_success,
+                            ErrorCallback on_error) override {
+        if (failing_writes) {
+            MoonrakerError err;
+            err.message = "write refused";
+            on_error(err);
+            return;
+        }
         posted = ns + "/" + key;
         ++posts;
-        stored = value;
+        write(key, value);
         if (on_success) {
             on_success();
         }
+    }
+    void database_delete_item(const std::string&, const std::string& key,
+                              helix::SharedCallback<void()> on_success, ErrorCallback) override {
+        ++posts;
+        stored.erase(key.substr(key.rfind('.') + 1));
+        if (on_success) {
+            on_success();
+        }
+    }
+    /// A dotted key sets one field of the document, as Moonraker does.
+    void write(const std::string& key, const json& value) {
+        json* at = &stored;
+        for (size_t dot = key.find('.'); dot != std::string::npos;) {
+            const size_t next = key.find('.', dot + 1);
+            at = &(*at)[key.substr(dot + 1, next - dot - 1)];
+            dot = next;
+        }
+        *at = value;
     }
     void answer() {
         if (missing || failing) {
@@ -70,6 +95,7 @@ class DatabaseAPI : public MoonrakerAPI {
     json stored;
     bool missing = false;
     bool failing = false;
+    bool failing_writes = false;
     bool answer_at_once = true;
     std::string asked;
     std::string posted;
@@ -146,12 +172,27 @@ TEST_CASE_METHOD(LVGLTestFixture,
     CHECK(history.entry("bed_mesh") == nullptr);
 
     history.record(api, "bed_mesh", "0.18 mm range", json{{"range", 0.18}});
-    CHECK(api.posted == "helix-screen/calibration_history");
+    drain();
+    CHECK(api.posted == "helix-screen/calibration_history.steps.bed_mesh");
     const auto saved = history_from_json(api.stored);
     REQUIRE(saved.has_value());
     CHECK(saved->size() == 3);
     CHECK(saved->at("bed_mesh").date == iso_date(std::time(nullptr)));
     CHECK(saved->at("bed_mesh").values["range"].get<double>() == Catch::Approx(0.18));
+
+    // A restart between a result and its write: the save's read is never answered, the
+    // reload's write is refused, and the next reload of the same printer writes it.
+    api.answer_at_once = false;
+    history.record(api, "z_offset", "-1.300 mm", json::object());
+    history.load(api);
+    api.failing_writes = true;
+    api.answer_at_once = true;
+    api.answer();
+    drain();
+    api.failing_writes = false;
+    history.load(api);
+    drain();
+    CHECK(history_from_json(api.stored)->at("z_offset").summary == "-1.300 mm");
 
     api.missing = true;
     history.clear();
@@ -159,6 +200,7 @@ TEST_CASE_METHOD(LVGLTestFixture,
     drain();
     CHECK(history.entries().empty());
     history.record(api, "heaters", "MPC", json::object());
+    drain();
     CHECK(history_from_json(api.stored)->size() == 1);
 }
 
@@ -211,6 +253,7 @@ TEST_CASE_METHOD(LVGLTestFixture, "a routine's resume point is kept with the his
         REQUIRE(history.resume());
         CHECK(*history.resume() == point);
         history.set_resume(api, std::nullopt);
+        drain();
         REQUIRE(api.posts == 1);
         CHECK_FALSE(resume_from_json(api.stored));
         CHECK(history_from_json(api.stored)->size() == 2);
@@ -221,6 +264,7 @@ TEST_CASE_METHOD(LVGLTestFixture, "a routine's resume point is kept with the his
         history.load(api);
         history.set_resume(api, point);
         CHECK(api.posts == 0);
+        api.answer_at_once = true;
         api.answer();
         drain();
         REQUIRE(api.posts == 1);
@@ -248,6 +292,7 @@ TEST_CASE_METHOD(LVGLTestFixture,
     // An input shaper's two axes fill the tile without the label.
     StepInfo shaper;
     shaper.kind = StepKind::InputShaper;
+    shaper.id = "input_shaper";
     const std::string axes = "X: MZV 50.0 · Y: MZV 50.0";
     CHECK(helix::ui::tile_status(shaper, nullptr, &axes).text == axes);
     CHECK(s.tone == helix::ui::TileTone::Done);

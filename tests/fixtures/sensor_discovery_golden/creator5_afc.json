@@ -392,7 +392,20 @@
       "ace_humidity",
       "ace_slots",
       "ace_status",
-      "ace_action"
+      "ace_action",
+      "ace_dry_rotate",
+      "has_heater",
+      "dry_max_temp",
+      "drying",
+      "dry_target",
+      "dry_remaining",
+      "dry_minutes",
+      "dry_rotate",
+      "temperature",
+      "humidity",
+      "ams_model",
+      "fw_version",
+      "fw_model"
     ],
     "AFC_extruder e0": [
       "extruder_name",
@@ -403,8 +416,11 @@
       "status",
       "tool_end",
       "tool_end_status",
+      "tool_sensor_after_extruder",
       "tool_start",
-      "tool_start_status"
+      "tool_start_status",
+      "tool_stn",
+      "tool_stn_unload"
     ],
     "AFC_extruder e1": [
       "extruder_name",
@@ -415,8 +431,11 @@
       "status",
       "tool_end",
       "tool_end_status",
+      "tool_sensor_after_extruder",
       "tool_start",
-      "tool_start_status"
+      "tool_start_status",
+      "tool_stn",
+      "tool_stn_unload"
     ],
     "AFC_extruder e2": [
       "extruder_name",
@@ -427,8 +446,11 @@
       "status",
       "tool_end",
       "tool_end_status",
+      "tool_sensor_after_extruder",
       "tool_start",
-      "tool_start_status"
+      "tool_start_status",
+      "tool_stn",
+      "tool_stn_unload"
     ],
     "AFC_extruder e3": [
       "extruder_name",
@@ -439,8 +461,11 @@
       "status",
       "tool_end",
       "tool_end_status",
+      "tool_sensor_after_extruder",
       "tool_start",
-      "tool_start_status"
+      "tool_start_status",
+      "tool_stn",
+      "tool_stn_unload"
     ],
     "AFC_lane e0": [
       "bed_temp",
@@ -829,6 +854,7 @@
     ],
     "probe": [
       "last_query",
+      "last_probe_position",
       "last_z_result",
       "z_offset",
       "name"

@@ -194,7 +194,7 @@ TEST_CASE("z-offset persistence: the stored offset reads as microns, or as no ne
 
 TEST_CASE("z-offset persistence: the firmware's enable flag reads on, off or unknown",
           "[zoffset][persistence][1432]") {
-    const PrinterDiscovery zmod = printer_with_macros({"SAVE_ZMOD_DATA"});
+    const PrinterDiscovery zmod = printer_with_macros({"SAVE_ZMOD_DATA", "_TEST_POINT"});
     const PrinterDiscovery forge = forge_x_printer();
     const PrinterDiscovery helper = printer_with_macros({"SET_GCODE_OFFSET"});
     const PrinterDiscovery plain = printer_with_macros({"START_PRINT", "END_PRINT"});
@@ -359,6 +359,10 @@ TEST_CASE("Z-offset calibration command: strategy and probe pick the command and
     check(S::PROBE_CALIBRATE, ProbeSensorType::BEACON, "BEACON_CALIBRATE", ReadingPoint::Nozzle);
     check(S::PROBE_CALIBRATE, ProbeSensorType::EDDY_CURRENT,
           "PROBE_EDDY_CURRENT_CALIBRATE CHIP=btt_eddy", ReadingPoint::Nozzle, "btt_eddy");
+    check(S::PROBE_CALIBRATE, ProbeSensorType::EDDY_NG, "", ReadingPoint::Nozzle);
+    // One staged from another client is not ours to save; its own setup's items are.
+    CHECK(stages_unreadable_z_offset({{"probe_eddy_ng btt", {{"z_offset", "1"}}}}));
+    CHECK_FALSE(stages_unreadable_z_offset({{"probe_eddy_ng btt", {{"tap_adjust_z", "1"}}}}));
     check(S::ENDSTOP, ProbeSensorType::EDDY_CURRENT, "Z_ENDSTOP_CALIBRATE", ReadingPoint::Nozzle);
     check(S::ENDSTOP, ProbeSensorType::BLTOUCH, "Z_ENDSTOP_CALIBRATE", ReadingPoint::Nozzle);
     check(S::FIRMWARE_MANAGED, ProbeSensorType::STANDARD, "", ReadingPoint::Nozzle);
@@ -397,10 +401,11 @@ TEST_CASE("z-offset persistence: each firmware is known by its macros or objects
     };
     const Row rows[] = {
         {"plain", printer_with_macros({"START_PRINT", "END_PRINT"}), "", "", ""},
-        {"ZMOD", printer_with_macros({"SAVE_ZMOD_DATA"}), "ZMOD", "save_variables",
+        {"ZMOD", printer_with_macros({"SAVE_ZMOD_DATA", "_TEST_POINT"}), "ZMOD", "save_variables",
          "SAVE_ZMOD_DATA LOAD_ZOFFSET=1"},
-        {"ZMOD, lower case", printer_with_macros({"save_zmod_data"}), "ZMOD", "save_variables",
-         "SAVE_ZMOD_DATA LOAD_ZOFFSET=1"},
+        {"ZMOD's save macro alone", printer_with_macros({"SAVE_ZMOD_DATA"}), "", "", ""},
+        {"ZMOD, lower case", printer_with_macros({"save_zmod_data", "_test_point"}), "ZMOD",
+         "save_variables", "SAVE_ZMOD_DATA LOAD_ZOFFSET=1"},
         // Forge-X wraps SET_GCODE_OFFSET too, which must not read as Helper-Script.
         {"Forge-X", forge_x_printer(), "Forge-X", "mod_params",
          "SET_MOD PARAM=\"load_zoffset\" VALUE=1"},

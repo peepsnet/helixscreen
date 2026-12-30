@@ -129,6 +129,8 @@ void request_heap_trim();
 
 /// True when @p panel is anywhere in the overlay stack.
 bool is_in_stack(lv_obj_t* panel);
+/// See NavigationManager::is_sweeping().
+bool is_sweeping();
 
 /// Build an overlay under the "Loading..." pill on the limited tiers. See
 /// NavigationManager::build_under_loading_pill().
@@ -170,6 +172,10 @@ const char* top_overlay_fault_title();
 /// Tell the active main panel and every open overlay that a printer fault's dialog came
 /// up over them (IPanelLifecycle::on_fault_raised()).
 void tell_views_fault_raised();
+
+/// Tell the active main panel and every open overlay that a dialog opened
+/// (IPanelLifecycle::on_dialog_opened()).
+void tell_views_dialog_opened();
 
 /// The app layout (navbar and panel slots); nullptr before it is set or after shutdown.
 lv_obj_t* app_layout();

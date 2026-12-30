@@ -241,13 +241,13 @@ Tune vibration compensation for smoother, faster prints:
 5. Tap **Calibrate** to run the resonance test. While the printer sweeps, a compact header shows a progress bar and the **Stop** button, and below it a chart draws the measured vibration live as the sweep climbs through the frequencies (see [The live chart](#the-live-chart) below). The sweep covers the frequency range your printer's own resonance-tester config specifies, so progress tracks the real sweep rather than a fixed span. Once the sweep finishes, the progress bar gives way to a spinner with an "Analyzing data... Ns" counter while the printer's host crunches the samples, and the chart stays on screen with the full curve. On slower printers the analysis alone can take a few minutes per axis; that wait is why the whole run gets a 10-minute timeout
    **Stop** (the red button with an octagon icon) ends a running test. It is an emergency stop followed by a firmware restart, because the printer cannot cancel a resonance test partway through. Use it only when something is wrong.
 6. View the **frequency response chart**; tap a shaper's chip to select it - the chart highlights what that shaper would leave behind
-7. Review the **comparison table** showing recommended shaper and alternatives (frequency, vibration reduction, smoothing)
-8. Check the **change summary** under the table: it shows what was active before the run ("ei @ 69.8 Hz -> mzv @ 53.8 Hz") and, when the chart has data, how much vibration the old setting would leave on today's measurements versus the new one ("Old setting on today's data: 8.4% residual - now: 7.8%")
+7. Review the **comparison table**: each shaper's peak frequency, remaining vibration, maximum acceleration and smoothing (lower keeps more detail; `-` when the firmware reports none). The starred row is the firmware's own pick. Narrow and portrait screens leave out the quality word beside the percentage
+8. Check the lines under the table: the shaper active **Before** the run and the one **After** it, each with the vibration it leaves on today's measurement, so lower is better. The percentages are missing when there is no chart data or HelixScreen cannot model the old shaper type
 9. Tap **Save**. One button does both jobs: it writes your selected shaper for each axis to the Klipper config and applies it at once, without restarting. If the config had no input shaper section yet, Klipper restarts once to load it.
 
 ![Mid-sweep: the compact header shows progress and Stop, and the live chart draws the vibration as the frequencies climb (step 5)](../../images/screenshot-shaper-sweep.png)
 ![After the sweep: the header counts analysis seconds while the finished live chart stays on screen (step 5)](../../images/screenshot-shaper-analysis.png)
-![The change summary under the comparison table (step 8)](../../images/screenshot-shaper-delta.png)
+![The before and after lines under the comparison table (step 8)](../../images/screenshot-shaper-delta.png)
 
 **Chart features:**
 - The chart plots **relative vibration** (see the caption above each chart): lower is less residual vibration
@@ -255,6 +255,7 @@ Tune vibration compensation for smoother, faster prints:
 - The shaper chips act as a selector, not a stack of switches: one shaper per axis is selected, the selected chip is what **Save** writes, and tapping the selected chip again keeps it selected
 - Platform-adaptive: full interactive charts on desktop, simplified on embedded hardware
 - Per-axis results shown independently
+- The chart needs HelixScreen running on the printer's own computer, because Klipper saves the measured curve there. On a phone, tablet or separate Pi, a line in the chart's place says so, and the recommendation and comparison table still appear
 
 ### The live chart
 
@@ -281,16 +282,18 @@ View and control your Z probe from **Advanced > Probe Management**. HelixScreen 
 | **Cartographer** | Cartographer | Calibrate, Touch Cal, Scan Cal |
 | **Beacon** | Beacon | Calibrate, Auto-Calibrate |
 | **BTT Eddy / Mellow Fly Eddy** | Eddy Current | Calibrate, Drive Current Cal |
+| **Eddy NG** add-on | Eddy NG | None: the panel names the console command |
 | **BLTouch** | BLTouch | Deploy, Stow, Reset, Self-Test |
-| **Voron Tap** | Voron Tap | — |
 | **Klicky** | Klicky | Deploy, Dock |
-| **Standard probe** | Probe | — |
+| **Standard probe** (including Voron Tap) | Probe | — |
+
+A Voron Tap, on one toolhead or on a tool changer such as StealthChanger, is configured like any other probe, so HelixScreen cannot tell it apart. Calibrate it as a standard probe.
 
 **Universal actions** (all probe types):
 
 | Button | What It Does |
 |--------|--------------|
-| **Accuracy Test** | Runs `PROBE_ACCURACY` to check probe repeatability |
+| **Accuracy Test** | Runs `PROBE_ACCURACY` to check probe repeatability (not offered for Eddy NG where the printer lacks the command, as on Kalico) |
 | **Z-Offset Cal** | Opens the interactive Z-offset calibration panel |
 | **Bed Mesh** | Opens the bed mesh calibration panel |
 
@@ -314,6 +317,8 @@ Interactive panel for dialing in your Z-offset when not printing. The [Z Offset 
 On printers whose firmware keeps the Z-offset itself (FlashForge with ZMOD, for example) there is no result page: HelixScreen applies the offset and the firmware stores it. On the Snapmaker U1 nothing stores it: the firmware re-applies each head's own stored offset whenever that head is picked up, so the result lasts only until the next tool change. With **Save Z-Offset Buttons** off in [Settings > Motion](motion.md#motion-settings), HelixScreen sends nothing to save: Klipper holds the offset until the next config save, and the completion screen says so.
 
 HelixScreen picks the right calibration command for your setup (`PROBE_CALIBRATE`, `Z_ENDSTOP_CALIBRATE`, or `SET_GCODE_OFFSET`) based on your printer's detected probe configuration.
+
+> **Optional macro `_ZOFFSET_CAL_PREPARE`:** on printers that keep the offset with `SET_GCODE_OFFSET`, HelixScreen runs this macro, if you define it, after moving over the plate center and before lowering to Z0.1. Use it if Z=0 after homing is not at the bed, for example to load a bed mesh. The macro must not move X or Y or set the G-code offset itself.
 
 > **Quick access:** A **Z Calibration** button is also available on the Controls panel for one-tap access.
 
@@ -584,7 +589,7 @@ The tile appears when one of the two rings, 112 mm or 92 mm, fits your bed.
 ### Printing the Ring
 
 1. Navigate to **Advanced > Calibration > Skew and shrinkage**.
-2. Pick the filament. With a filament system you can pick a second color for the letters and dots, which makes them easier to read.
+2. Pick the filament. With a filament system you can pick a second color for the letters and dots, which makes them easier to read. **Flow** works as on the [test cube](#test-cube) screen.
 3. Tap **Print the ring**. The screen comes back when the print ends.
 4. Let the ring cool, then take it off. The side with the letter **F** is the front.
 
@@ -608,10 +613,20 @@ Your readings are kept if you leave the screen or the printer restarts. Tap **Co
 | It shows | What it means |
 |----------|---------------|
 | **Skew** | How far the back leans over 100 mm, and to which side. A skew smaller than the measuring error is not offered for saving |
-| **OrcaSlicer filament shrinkage** | The value for your filament's **Shrinkage (XY)** setting in OrcaSlicer. HelixScreen does not change it for you |
+| **OrcaSlicer filament shrinkage** | The value for your filament's **Shrinkage (XY)** setting in OrcaSlicer. HelixScreen does not change it for you. See [Before You Correct for Shrinkage](#before-you-correct-for-shrinkage) |
 | **Wall offset** | Outsides print large and insides small, or the other way round. This comes from flow, not from skew |
 
 Z is not measured.
+
+### Before You Correct for Shrinkage
+
+Check the model you are about to print. **Shrinkage (XY)** scales every part you slice with that filament profile.
+
+- **Models that already allow for shrinkage**: leave the setting at 100%, or the parts come out too large. Voron parts are made this way, for ABS and ASA.
+- **Models drawn at their exact size**: use the measured value when the fit matters.
+- **Not sure?** Read the model's print instructions, or print one small part and test the fit.
+
+If you print both kinds, keep two filament profiles in your slicer, one with the correction and one without.
 
 ### Saving the Skew
 
@@ -628,6 +643,38 @@ When a macro cannot be changed from the screen, it shows the lines to add yourse
 **With a filament system**, saving is only offered where its cutter and waste moves are known to work with skew correction. Otherwise you still get the measurements, but nothing is saved.
 
 If the screen says there is a lot of skew, square the gantry first and measure again. Correction is for what is left after that.
+
+---
+
+## Test Cube
+
+> Added in 1.2.
+
+Prints a 25 mm cube with your printer's own start macro and temperatures. Use it to check sizes and print quality, or as a first print after a change. It changes no settings.
+
+### What You Need
+
+- A 0.2, 0.4, 0.6 or 0.8 mm nozzle
+- 1.75 mm filament and a clear bed
+
+### Printing the Cube
+
+1. Open **Calibration** and tap **Test cube**.
+2. Pick the filament. The screen shows the time and how much filament it takes.
+3. Check **Flow**. It starts at the usual value for the material. If your slicer profile for this filament has its own flow ratio, tap **-** or **+** to match it. HelixScreen remembers it for that material (ABS and ASA share one value) and uses it for every test print.
+4. Tap **Print the cube**. The question names the start and end macros it uses, or says that HelixScreen homes and heats by itself.
+5. Clear the bed and tap **Start**.
+
+To print it with your own profile instead, tap **Slice it yourself** and scan the code for the [cube's STL file](../../images/user/test-cube.stl) (0.8 MB).
+
+If the screen says a macro needs a value, give that parameter a default in your start or end macro.
+
+### Reading the Cube
+
+- **X, Y and Z**: let the cube cool, then measure each direction with a caliper. The cube is drawn at 25.00 mm. Filament shrinks as it cools, so ABS and ASA usually come out 0.1 to 0.2 mm short.
+- **Sharp edge to the left of the name**: shows [pressure advance](#pressure-advance). A bulge at the edge means the value is too low, and a rounded or thin edge means it is too high. The sharp edge at the back is where each layer starts, so expect a line there.
+- **Marks on the Z side**: they sit 5, 10, 15 and 20 mm above the bed. Use them to tell at what height a flaw starts.
+- **X or Y off by the same amount**: usually shrinkage or too much filament. Lower **Flow** if the top or the first layers look overfilled. [Skew and Shrinkage](#skew-and-shrinkage) tells the two apart. [Check your models](#before-you-correct-for-shrinkage) before you correct for shrinkage in the slicer.
 
 ---
 
@@ -913,11 +960,12 @@ Load the filament you print with most, and clear the bed.
    - **Too low: scraped, see-through**: six strips stepping down from 0.25 mm higher to your current offset.
    - **Not sure**: six strips from 0.15 mm higher to 0.15 mm lower.
 
-   Those are the steps for a 0.4 mm nozzle. With a smaller nozzle the strips are thinner, so the passes that go lower than your current offset go less far, in smaller steps (with a 0.2 mm nozzle, **Too high** reaches 0.125 mm lower). No strip ever goes more than 0.25 mm below where you started, or past what your printer's Z axis allows.
+   Under your current offset, the screen says how many strips that answer prints and how far apart. Those are the steps for a 0.4 mm nozzle. With a smaller nozzle the strips are thinner, so the passes that go lower than your current offset go less far, in smaller steps (with a 0.2 mm nozzle, **Too high** reaches 0.125 mm lower). No strip ever goes more than 0.25 mm below where you started, or past what your printer's Z axis allows.
 3. Tap **Start** and confirm **Print the first-layer test?**. The printer heats, homes and runs your start macro on its own (a few minutes).
 4. While the strips print, the screen shows a map of the strips with the one printing lit, the Z offset in effect, and what the next strip does (**Next strip: 0.05 lower**). The first strip is the highest, so the lowest prints last, nearest you.
 
    ![First-Layer Coach printing: the strip map, the offset, Back up one step and Back to start height](../../images/user/calibration-first-layer-coach-printing.png)
+   The two arrow buttons beside the offset move the nozzle 0.01 mm up or down while the strips print. After the first tap the rest of the strips stay at your height instead of stepping down on their own. The strip you adjusted can still be picked, and the buttons stop at the lowest offset the coach allows.
 5. Watch each strip go down. If one looks too low (the nozzle scraping, the plastic thin or see-through), tap:
    - **Back up one step**: back to the previous strip's height, and the descent stops there.
    - **Back to start height**: back to where you started, and the descent stops there.

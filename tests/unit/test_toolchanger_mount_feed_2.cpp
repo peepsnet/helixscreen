@@ -166,6 +166,27 @@ TEST_CASE_METHOD(BusyGuardFixture,
     // The cleanup's answer ended the run.
     CHECK_FALSE(tc.can_cancel_operation());
     CHECK(tc.get_current_action() == AmsAction::IDLE);
+
+    // A swap whose homing times out was never sent, so only that answer ends it.
+    set_idle_printing(false);
+    mock_client.force_next_gcode_error(MoonrakerErrorType::TIMEOUT, "timed out", "G28");
+    REQUIRE(tc.change_tool(1).success());
+    CHECK(tc.get_current_action() == AmsAction::SELECTING);
+    drain();
+    CHECK(tc.get_current_action() == AmsAction::ERROR);
+    CHECK(tc.change_tool(1).success());
+}
+
+TEST_CASE("toolchanger: only a change can get stuck, not a changer waiting for its first tool",
+          "[toolchanger][ams]") {
+    using namespace std::chrono_literals;
+    AckingChanger tc(4);
+    tc.feed_status("uninitialized", -1);
+    ToolChangerTestAccess::age_action(tc, 60min);
+    CHECK(tc.get_system_info().action == AmsAction::RESETTING);
+    tc.feed_status("changing", 0);
+    ToolChangerTestAccess::age_action(tc, 60min);
+    CHECK(tc.get_system_info().action == AmsAction::ERROR);
 }
 
 // The run machinery: the wait's clock, a lost printer, a print, a missing
@@ -185,7 +206,9 @@ TEST_CASE("MedusaHC's prompt waits its whole ceiling under a watchdog ticking ea
         now += 1s;
         ToolChangerTestAccess::feed_wait_tick(tc);
     }
+    ToolChangerTestAccess::age_action(tc, 60min); // a run over many tools
     CHECK(tc.get_system_info().is_busy());
+    CHECK_FALSE(tc.change_tool(1).success());
     CHECK(tc.sent_.size() == 1);
 
     // Still waiting one second short of the ceiling.
@@ -576,7 +599,7 @@ TEST_CASE("toolchanger: a tool listing sent in separate frames re-seats the carr
     CHECK(tc.get_system_info().current_slot == 2);
 }
 
-TEST_CASE("toolchanger: tool numbers come from the listing for badges, remaps and resets",
+TEST_CASE("toolchanger: tool numbers come from the listing for badges and remaps",
           "[toolchanger][tool-number]") {
     helix::test::ToolChangerHelper tc(3);
     tc.set_discovered_tools({"T0", "T2", "T3"});
@@ -585,14 +608,10 @@ TEST_CASE("toolchanger: tool numbers come from the listing for badges, remaps an
     };
     const json in_order = {"tool T0", "tool T2", "tool T3"};
     const json rotated = {"tool T3", "tool T0", "tool T2"};
-    // Rotated, each tool's number is held by another: the holder parks on
-    // the spare 1000 and takes the moving tool's old number, all one script.
-    const std::vector<std::string> homes{"ASSIGN_TOOL TOOL=\"tool T3\" N=1000\n"
-                                         "ASSIGN_TOOL TOOL=\"tool T0\" N=0\n"
-                                         "ASSIGN_TOOL TOOL=\"tool T3\" N=2\n"
-                                         "ASSIGN_TOOL TOOL=\"tool T3\" N=1000\n"
-                                         "ASSIGN_TOOL TOOL=\"tool T2\" N=2\n"
-                                         "ASSIGN_TOOL TOOL=\"tool T3\" N=3"};
+    const auto own_numbers = [&tc] {
+        return std::vector<int>{tc.lane_own_tool_number(0), tc.lane_own_tool_number(1),
+                                tc.lane_own_tool_number(2)};
+    };
 
     SECTION("each head is badged with its tool's number, and a remap moves it") {
         listing({0, 2, 3}, in_order);
@@ -620,11 +639,10 @@ TEST_CASE("toolchanger: tool numbers come from the listing for badges, remaps an
         CHECK(tc.get_slot_info(0).mapped_tool == 3);
         CHECK(tc.get_slot_info(2).mapped_tool == 0);
     }
-    SECTION("a reset returns each tool to its own number, gaps included") {
+    SECTION("a remap leaves each tool the number it was first listed with") {
         listing({0, 2, 3}, in_order);
         listing({0, 2, 3}, rotated);
-        REQUIRE(tc.reset_tool_mappings().success());
-        CHECK(tc.sent_ == homes);
+        CHECK(own_numbers() == std::vector<int>{0, 2, 3});
     }
     SECTION("set_discovery's configured numbers outrank a first listing already remapped") {
         PrinterDiscovery hw;
@@ -636,15 +654,13 @@ TEST_CASE("toolchanger: tool numbers come from the listing for badges, remaps an
         CHECK(hw.configured_tool_numbers().size() == 3);
         tc.set_discovery(hw);
         listing({0, 2, 3}, rotated);
-        REQUIRE(tc.reset_tool_mappings().success());
-        CHECK(tc.sent_ == homes);
+        CHECK(own_numbers() == std::vector<int>{0, 2, 3});
     }
     SECTION("a Klipper restart forgets the old config's home numbers") {
         listing({0, 2, 3}, in_order);
         tc.on_klipper_restarted();
         listing({0, 1, 2}, in_order);
-        REQUIRE(tc.reset_tool_mappings().success());
-        CHECK(tc.sent_.empty());
+        CHECK(own_numbers() == std::vector<int>{0, 1, 2});
     }
     SECTION("a lost connection forgets the old listing's home numbers") {
         listing({0, 2, 3}, in_order);
@@ -655,16 +671,6 @@ TEST_CASE("toolchanger: tool numbers come from the listing for badges, remaps an
         tc.on_connection_lost();
         CHECK_FALSE(tc.can_set_tool_mapping(3, 0).success());
         listing({0, 1, 2}, in_order);
-        REQUIRE(tc.reset_tool_mappings().success());
-        CHECK(tc.sent_.empty());
-    }
-    SECTION("a reset on a machine with no ASSIGN_TOOL fails and keeps the listed badges") {
-        tc.set_tool_commands(toolchanger_addon::ToolCommands{true, "test", "T", "", false});
-        listing({0, 2, 3}, in_order);
-        listing({0, 2}, json{"tool T2", "tool T0"});
-        REQUIRE(tc.get_slot_info(2).mapped_tool == -1);
-        CHECK_FALSE(tc.reset_tool_mappings().success());
-        CHECK(tc.get_slot_info(2).mapped_tool == -1);
-        CHECK(tc.sent_.empty());
+        CHECK(own_numbers() == std::vector<int>{0, 1, 2});
     }
 }

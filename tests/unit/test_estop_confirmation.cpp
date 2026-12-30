@@ -20,9 +20,9 @@
 #include "printer_network_state.h"
 #include "printer_print_state.h"
 #include "printer_state.h"
+#include "safety_settings_manager.h"
 
 #include <lvgl.h>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -160,6 +160,7 @@ struct LockEstopFixture : EstopConfirmationFixture {
         REQUIRE(visible_ != nullptr);
         saved_visible_ = lv_subject_get_int(visible_);
         lv_subject_set_int(visible_, 1);
+        lv_subject_set_int(lv_xml_get_subject(nullptr, "machine_held"), 1);
         lock.show();
         REQUIRE(lock.is_visible());
         UITest::init(test_screen());
@@ -178,6 +179,7 @@ struct LockEstopFixture : EstopConfirmationFixture {
         helix::ui::LockScreenOverlay::instance().hide();
         process_lvgl(20);
         lv_subject_set_int(visible_, saved_visible_);
+        lv_subject_set_int(lv_xml_get_subject(nullptr, "machine_held"), 0);
         helix::ui::UpdateQueue::instance().drain();
     }
 
@@ -430,7 +432,9 @@ TEST_CASE_METHOD(LVGLUITestFixture, "A restart ending in ERROR shows the dialog,
     };
 
     if (fails) {
-        publish(helix::KlippyState::ERROR);
+        state().apply_klippy_status(json{{"state", "error"}, {"state_message", "Config error"}});
+        process_lvgl(20);
+        helix::ui::UpdateQueue::instance().drain();
         CHECK(Access::recovery_reason(estop) == RecoveryReason::ERROR);
         CHECK(recovery_cards() == 1);
     } else {
@@ -490,6 +494,22 @@ TEST_CASE_METHOD(EstopVisibilityFixture, "estop is visible while a job or pre-pr
                  "[recovery][estop][preparing]") {
     using Phase = helix::PrintStartPhase;
     report_job_state("standby");
+    CHECK(visible() == 0);
+
+    // "Always show E-Stop" keeps it up when idle, grayed out only while no job holds the machine.
+    auto* button = static_cast<lv_obj_t*>(lv_xml_create(test_screen(), "navbar_estop", nullptr));
+    REQUIRE(button != nullptr);
+    auto& safety = helix::SafetySettingsManager::instance();
+    safety.set_estop_always_visible(true);
+    drain();
+    CHECK(visible() == 1);
+    CHECK(lv_obj_has_state(button, LV_STATE_DISABLED)); // no printer connected
+    report_job_state("printing");
+    CHECK(visible() == 1);
+    CHECK_FALSE(lv_obj_has_state(button, LV_STATE_DISABLED));
+    report_job_state("standby");
+    safety.set_estop_always_visible(false);
+    drain();
     CHECK(visible() == 0);
 
     // A host-side block homes and probes while print_stats has not mentioned a job.

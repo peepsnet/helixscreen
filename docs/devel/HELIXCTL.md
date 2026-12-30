@@ -25,7 +25,7 @@ panel/overlay/modal for debugging.
 > # Derive one from the worktree so it is stable across restarts and unique per tree
 > export HELIX_SOCK=/tmp/helix-$(basename "$(git rev-parse --show-toplevel)").sock
 >
-> ./build/bin/helix-screen --test -vv --remote-socket "$HELIX_SOCK" &
+> ./build/bin/helix-screen --test --remote-socket "$HELIX_SOCK" &
 > ./build/bin/helix-screen ctl -s "$HELIX_SOCK" navigate settings
 > ```
 >
@@ -278,7 +278,7 @@ export HELIX_CONFIG_DIR="/tmp/helix-config-$TREE"
 mkdir -p "$HELIX_CONFIG_DIR"
 
 HELIX_CONFIG_DIR="$HELIX_CONFIG_DIR" \
-  ./build/bin/helix-screen --test -vv --remote-socket "$HELIX_SOCK" \
+  ./build/bin/helix-screen --test --remote-socket "$HELIX_SOCK" \
   > "/tmp/helix-$TREE.log" 2>&1 &
 
 ./build/bin/helix-screen ctl -s "$HELIX_SOCK" navigate settings
@@ -916,6 +916,8 @@ the screen, opened on the hand-push step or on the extrusion question), `manual-
 manual load on the active nozzle, heating on the mock's heater, then the hand push).
 `spaghetti-detection` fetches its camera still from the mock's unreachable webcam, so set
 `HELIX_DEMO_SNAPSHOT_URL` to a JPEG URL to see the preview.
+`ui-hang` blocks the UI thread for 100 seconds while every other thread runs on, to try what a frozen
+screen still answers; `ctl` itself gets no answer until it ends.
 
 `action-prompt-many` raises a Klipper `action:prompt` carrying seven material
 presets, the case where the buttons cannot share one row and become a grid. The

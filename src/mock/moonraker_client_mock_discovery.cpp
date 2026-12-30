@@ -364,6 +364,8 @@ void MoonrakerClientMock::Impl::populate_capabilities() {
         }
     }
 
+    append_m1d_objects(mock_objects);
+
     // Add hardware objects from populated lists
     for (const auto& heater : discovery_.heaters()) {
         // Skip if already added (heater_bed, extruder)
@@ -951,7 +953,7 @@ void MoonrakerClientMock::Impl::populate_capabilities() {
     if (is_mock_zmod_ifs()) {
         for (const char* obj :
              {"zmod", "zmod_ifs", "zmod_color", "save_variables", "gcode_macro SAVE_ZMOD_DATA",
-              "filament_motion_sensor ifs_motion_sensor",
+              "gcode_macro _TEST_POINT", "filament_motion_sensor ifs_motion_sensor",
               "filament_switch_sensor head_switch_sensor"}) {
             if (std::find(mock_objects.begin(), mock_objects.end(), obj) == mock_objects.end()) {
                 mock_objects.push_back(obj);
@@ -1084,6 +1086,7 @@ void MoonrakerClientMock::Impl::populate_capabilities() {
         mock_config.merge_patch(indx_config_sections());
     }
     mock_config.merge_patch(medusa_config_sections());
+    mock_config.merge_patch(m1d_config_sections(/*as_settings=*/false));
     mock_config.merge_patch(helix::mock::mock_temperature_sensor_config(discovery_.sensors()));
 
     std::unordered_set<std::string> macros_snapshot;
@@ -1302,6 +1305,7 @@ void MoonrakerClientMock::Impl::populate_hardware() {
         spdlog::debug("[MoonrakerClientMock] {} mock: registered {} extruders",
                       is_mock_medusahc() ? "MedusaHC" : "Toolchanger", tools);
     }
+    append_m1d_heaters(discovery_.heaters(), discovery_.sensors());
     // klipper-toolchanger refuses a [fan] beside tool fans: each tool carries a
     // fan_generic part fan and a heater_fan on its own extruder instead.
     if (has_toolchanger_tool_fans()) {

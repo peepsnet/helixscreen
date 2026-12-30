@@ -1,15 +1,6 @@
 // Copyright (C) 2025-2026 356C LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/**
- * @file test_telemetry_manager.cpp
- * @brief Unit tests for TelemetryManager - Anonymous device telemetry
- *
- * Tests UUID v4 generation, SHA-256 double-hash anonymization,
- * event queue management, session/print outcome event schemas,
- * enable/disable toggle, and queue persistence.
- */
-
 #include "ui_ams_device_operations_overlay.h"
 #include "ui_modal.h"
 #include "ui_nav_manager.h"
@@ -28,10 +19,7 @@
 #include "../test_helpers/telemetry_test_fixture.h"
 #include "../ui_test_utils.h"
 #include "app_globals.h"
-#include "async_lifetime_guard.h"
 #include "config.h"
-#include "core/update_queue.h"
-#include "display_settings_manager.h"
 #include "filament_database.h"
 #include "moonraker_api.h"
 #include "moonraker_client_mock.h"
@@ -43,8 +31,6 @@
 #include "printer_print_state.h"
 #include "printer_state.h"
 #include "printer_temperature_state.h"
-#include "runtime_config.h"
-#include "screensaver_registry.h"
 #include "screensaver_usage.h"
 #include "system/debug_bundle_collector.h"
 #include "system/sha256_util.h"
@@ -254,8 +240,10 @@ TEST_CASE_METHOD(PrintOutcomeFixture,
 
     auto start_job = [&](const char* name) {
         set_job(PrintJobState::STANDBY);
-        lv_subject_set_string(state.print_state().get_print_filename_subject(), name);
+        // One status frame publishes the state first, then the name.
         set_job(PrintJobState::PRINTING);
+        lv_subject_set_string(state.print_state().get_print_filename_subject(), name);
+        helix::ui::UpdateQueue::instance().drain();
     };
     {
         auto guards = tm.init_print_outcome_observer();

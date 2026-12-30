@@ -148,9 +148,58 @@ ChildWaitResult wait_for_exit(pid_t pid, std::chrono::milliseconds timeout,
 /// can drain the child's output pipe. Returning false ends the wait early and
 /// terminates the child the same way a timeout does; its return value is ignored
 /// during the grace period.
+///
+/// With @p end_group, for a child spawned with ChildOptions::new_session, both
+/// signals go to its whole process group, and once the child itself is gone or
+/// the grace is over SIGKILL ends whatever of the group is left. A child that
+/// exits on its own leaves the rest of its group running.
 ChildWaitResult terminate_and_reap(pid_t pid, std::chrono::steady_clock::time_point deadline,
                                    std::chrono::milliseconds term_grace,
                                    std::chrono::milliseconds poll_interval,
-                                   const std::function<bool()>& on_poll = {});
+                                   const std::function<bool()>& on_poll = {},
+                                   bool end_group = false);
+
+/// run_child_capture() with this timeout waits as long as the child takes.
+inline constexpr std::chrono::milliseconds kNoChildTimeout{0};
+
+struct CaptureOptions {
+    bool capture_stdout = true;
+    bool capture_stderr = false;
+    /// Output past this many bytes is read and dropped.
+    size_t max_output = 256 * 1024;
+    /// The child's environment; nullptr gives it a snapshot of the app's with
+    /// a usable PATH. The program is looked up on this environment's PATH.
+    ChildEnvironment* env = nullptr;
+    std::chrono::milliseconds term_grace{500};
+    std::chrono::milliseconds poll_interval{20};
+    /// Run the child in a session of its own and end everything it started
+    /// with it at a timeout or cancel (terminate_and_reap's end_group). Off
+    /// for a command that may start a service, which has to outlive it.
+    bool end_group = false;
+    /// Runs before every poll; false ends the child (outcome Cancelled).
+    std::function<bool()> keep_waiting;
+};
+
+struct ChildCapture {
+    bool started = false; ///< false: no child ran, and start_errno says why
+    int start_errno = 0;  ///< ENOENT when the program is on no PATH directory
+    std::string output;   ///< the captured streams, interleaved as written
+    ChildWaitResult wait;
+
+    /// Exit code of a child that exited on its own, else -1.
+    int exit_code() const;
+};
+
+/**
+ * @brief Run @p argv to completion with no shell, collecting what it prints
+ *
+ * argv[0] is the program: a path, or a name looked up on PATH. The child reads
+ * /dev/null, holds none of the app's other descriptors, and gets /dev/null for
+ * each stream that is not captured. Past @p timeout it is ended as
+ * terminate_and_reap() does it. Blocks the calling thread until then.
+ */
+ChildCapture run_child_capture(const std::vector<std::string>& argv,
+                               std::chrono::milliseconds timeout,
+                               const CaptureOptions& options = {});
 
 } // namespace helix

@@ -1,12 +1,6 @@
 // Copyright (C) 2025-2026 356C LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/**
- * @file test_filament_op_heater.cpp
- * @brief The nozzle heat around a filament op: FilamentOpHeater, and every surface going through
- *        it, with a real TemperatureController and the G-code Moonraker receives.
- */
-
 #include "ui_ams_sidebar.h"
 #include "ui_filament_runout_handler.h"
 
@@ -15,6 +9,7 @@
 #include "../test_helpers/armed_timers.h"
 #include "../test_helpers/filament_runout_handler_test_access.h"
 #include "../test_helpers/filament_sensor_widget_test_access.h"
+#include "../test_helpers/print_control_buttons_test_access.h"
 #include "../test_helpers/scoped_shared_resource.h"
 #include "ams_backend_cfs.h"
 #include "ams_backend_mock.h"
@@ -26,6 +21,7 @@
 #include "core/update_queue.h"
 #include "filament_op_heater.h"
 #include "filament_op_router.h"
+#include "home_macro_run.h"
 #include "macro_executor.h"
 #include "macro_param_cache.h"
 #include "moonraker_api.h"
@@ -552,7 +548,7 @@ TEST_CASE_METHOD(HeaterFixture, "A replacement that runs on the replaced heat ke
 // the heat for the recovery.
 TEST_CASE_METHOD(HeaterFixture, "A backend op's end on the action feed schedules the cooldown",
                  "[filament][preheat][heater][cooldown]") {
-    enum class Step { Watch, WatchUnheated, Loading, Idle, Error, OtherOp, Expire, Ignored };
+    enum class Step { Watch, WatchUnheated, Loading, Idle, Error, OtherOp, Expire };
     using S = Step;
     struct Row {
         const char* name;
@@ -564,8 +560,6 @@ TEST_CASE_METHOD(HeaterFixture, "A backend op's end on the action feed schedules
         {"busy, then ERROR", {S::Watch, S::Loading, S::Error}, false},
         {"a new request keeps the watch", {S::Watch, S::Loading, S::OtherOp, S::Idle}, true},
         {"past the watch deadline", {S::Watch, S::Expire, S::Loading, S::Idle}, false},
-        {"answered without starting", {S::Watch, S::Ignored, S::Loading, S::Idle}, false},
-        {"ignored report while running", {S::Watch, S::Loading, S::Ignored, S::Idle}, true},
         {"an unheated ticket", {S::WatchUnheated, S::Loading, S::Idle}, false},
         {"busy from before the dispatch", {S::Loading, S::Watch, S::Idle}, false},
         {"then its own busy", {S::Loading, S::Watch, S::Idle, S::Loading, S::Idle}, true},
@@ -598,11 +592,8 @@ TEST_CASE_METHOD(HeaterFixture, "A backend op's end on the action feed schedules
             other.run = [](helix::ui::FilamentOpTicket) {};
             REQUIRE(heater->get().run_after_preheat(std::move(other)) ==
                     FilamentOpHeater::Outcome::Ran);
-        } else if (step == S::Expire) {
-            fake_now += FilamentOpHeater::kBackendWatchTimeout + std::chrono::seconds(1);
         } else {
-            lv_subject_t* ignored = helix::AmsState::instance().get_ams_operation_ignored_subject();
-            lv_subject_set_int(ignored, lv_subject_get_int(ignored) + 1);
+            fake_now += FilamentOpHeater::kBackendWatchTimeout + std::chrono::seconds(1);
         }
         drain_all();
     }
@@ -626,8 +617,10 @@ TEST_CASE_METHOD(HeaterFixture, "A print starting, resuming or ending drops the 
         {"paused", Ask::RunoutUnload, "printing", false},
         {"paused", Ask::RunoutPurge, "printing", false},
         {"paused", Ask::RunoutLoad, "cancelled", true},
+        {"paused", Ask::RunoutLoad, "paused", false}, // a Resume sent
     }));
     CAPTURE(row.before, static_cast<int>(row.ask), row.after);
+    helix::ui::PrintControlButtons::instance().init_subjects();
     set_print_state(row.before);
     feed_nozzle(25, 0);
     ask(row.ask);
@@ -635,6 +628,9 @@ TEST_CASE_METHOD(HeaterFixture, "A print starting, resuming or ending drops the 
     client.clear_gcode_script_history();
 
     set_print_state(row.after);
+    if (std::string(row.after) == "paused")
+        helix::ui::PrintControlButtonsTestAccess::set_pending(helix::ui::PendingAction::Resuming);
+    drain_all();
     CHECK_FALSE(heater->get().pending());
     CHECK(sent(std::string(kHeatGcode) + "0") == row.heater_off);
 
@@ -935,6 +931,23 @@ TEST_CASE_METHOD(HeaterFixture, "A lane on extruder1 heats and cools extruder1, 
         cfg->set<int>(delay_key, 1);
         cd.schedule("extruder1");
         drain_all();
+        // A target set during the delay is someone's own.
+        app.update_from_status({{"extruder1", {{"target", 240.0}}}});
+        process_lvgl(1200);
+        CHECK_FALSE(cd.has_pending_timer());
+        CHECK_FALSE(sent("TARGET=0"));
+
+        cd.schedule("extruder1");
+        drain_all();
+        // Another operation has the nozzle: wait for it, then cool.
+        lv_subject_set_int(action, static_cast<int>(helix::AmsAction::CUTTING));
+        process_lvgl(1200);
+        CHECK(cd.has_pending_timer());
+        CHECK_FALSE(sent("TARGET=0"));
+        lv_subject_set_int(action, static_cast<int>(helix::AmsAction::IDLE));
+
+        cd.schedule("extruder1");
+        drain_all();
         process_lvgl(1200);
         cfg->set<int>(delay_key, prev_delay);
         app.temperature_state().init_extruders({"extruder"});
@@ -983,4 +996,9 @@ TEST_CASE_METHOD(HeaterFixture,
     drain_all();
     CHECK(pending(Action::FilamentUnloadUi) == unloads + 1);
     helix::AmsState::instance().clear_backends();
+}
+
+TEST_CASE_METHOD(HeaterFixture, "A macro no longer allowed is not sent", "[filament][macro]") {
+    helix::run_home_macro(api.get(), {"WIPE", false, nullptr, "Test", [] { return false; }});
+    CHECK_FALSE(sent("WIPE"));
 }

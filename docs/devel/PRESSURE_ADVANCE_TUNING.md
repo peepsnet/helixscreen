@@ -5,6 +5,18 @@ K stepper in the print Tune overlay. Issue: prestonbrown/helixscreen#982. The au
 firmware-measured calibration is a separate screen (`include/ui_panel_calibration_pa.h`,
 `helix::pacal`); HelixScreen applies nothing from it, the printer does or you copy the value to the slicer.
 
+## Closed lists: ask Preston first
+
+No new measuring method, and no new place a value is stored or read from, without Preston's yes.
+
+- **Methods:** the printed tower judged by eye (linear; guided nonlinear on Kalico
+  `bleeding-edge-v2`), the firmware's own measurement (`include/pa_calibration.h`, the
+  FlashForge sweep included), the HelixPrint nozzle force gauge (`pa_gauge`).
+- **Read from** ([order](#which-value-applies)): print file, lane record, Spoolman filament
+  extra, material default in `[save_variables]`, printer.cfg.
+- **Also written to:** Moonraker `helix-screen/pressure_advance` (for other clients) and
+  calibration history.
+
 ## Key files
 
 | File | Role |
@@ -33,8 +45,10 @@ firmware-measured calibration is a separate screen (`include/ui_panel_calibratio
    brim and a prime line (skipped when the start macro already purges, per
    `PrintStartAnalyzer`). It starts through the printer's own start macro, found by
    `pa::pick_machine_macros()` among `PrintStartAnalyzer::kMacroNames` in the discovered
-   macro set, passing bed and nozzle temperatures under the parameter names that macro
-   takes (`BED_TEMP`/`BED`/..., `EXTRUDER_TEMP`/`EXTRUDER`/...). A macro that takes no
+   macro set, passing bed and nozzle temperatures and the first tool under the parameter
+   names that macro takes (`BED_TEMP`/`BED`/..., `EXTRUDER_TEMP`/`EXTRUDER`/...); a printer
+   entry's own commands come first ([PRINTER_MANAGER.md](PRINTER_MANAGER.md) § "Test Print
+   Commands"). A macro that takes no
    recognisable temperatures is called bare with the heaters already started; with no
    start macro the file homes and heats itself. `M190`/`M109` follow either way. It ends
    through the matching end macro (`kEndMacroNames`) or a plain cooldown. It reports
@@ -85,7 +99,9 @@ keeps the ramp going, and the Tune overlay shows a Tuner button while a run is a
   `helix_pa_tuning.gcode` is deleted from the printer; history then marks the job's
   file as gone and offers no reprint, which would restore a stale K.
 - **One question before a tower.** Both tuners ask "Print the test tower?" and nothing
-  else (`confirm_tower_print()`, `include/pa_tower_start.h`); Start marks the bed cleared.
+  else (`confirm_tower_print()`, `include/pa_tower_start.h`), naming the macros the
+  tower runs; Start marks the bed cleared. With **Confirm test prints** off, only a print
+  still on the bed asks.
   An empty toolhead refuses the tower first (`refuse_empty_toolhead()`, from the head's own
   `head_has_filament()` or the toolhead sensors) and offers the Filament panel; an unknown
   state never blocks.
@@ -118,7 +134,8 @@ keeps the ramp going, and the Tune overlay shows a Tuner button while a run is a
 Five sources can set an extruder's pressure advance. The higher one wins whenever both apply. The
 app's decision is `src/printer/lane_pressure_advance.cpp#decide_activation`, the job's table is
 `src/printer/lane_pressure_advance.cpp#build_table`, sent by
-`src/printer/lane_pa_applier.cpp#send_table`; the Klipper side is the `helix_lane_pa` companion.
+`src/printer/lane_pa_applier.cpp#send_table`; the Klipper side is the `helix_lane_pa` companion,
+copied into Klipper's extras by the plugin (`docs/devel/HELIXPRINT_PLUGIN.md` § Klipper Companions).
 
 | # | Source | Stored in | Written by | Applied | Blocked by |
 |---|---|---|---|---|---|
@@ -138,8 +155,10 @@ between them), and a K saved while the job runs resends only its row. A row that
 lane the job has loaded applies at once, once per lane and K. A print the screen starts waits for the table's acknowledgment
 (at most 4 seconds) before it sends the start, so `PRINT_START` sees the rows; it applies the
 loaded lane's row there whether or not the material-PA switch is on, which governs only the
-material fallback (rung 4). A job started elsewhere (Mainsail, a macro) loads its table once it begins,
-after `PRINT_START`; its lanes apply at the first lane change.
+material fallback (rung 4). A job started elsewhere (Mainsail, Orca, a macro) loads its table once it
+begins, usually after `PRINT_START`. A lane change that ran before the table came, such as the
+file's opening `T0`, gets its row when the table arrives; with no change command in the file, lanes
+apply at the first lane change.
 
 Mid-print, the companion applies a row on a lane change through the backend's change command
 (`CHANGE_TOOL`, `MMU_CHANGE_TOOL`, `SELECT_TOOL`, `ACE_CHANGE_TOOL`), and its job watch applies
@@ -158,7 +177,7 @@ Examples:
   to lane 2 apply 0.045 from the material entry.
 - *A job started from Mainsail, lane 2 has K 0.032, PLA has a material entry 0.045.* The table
   loads after `PRINT_START` ran, so the start applies the material entry's 0.045 to the first
-  lane; the first lane change applies each lane's own K.
+  lane, until the file's `T` command or the first lane change applies each lane's own K.
 - *A lane with no K, no Spoolman K, no material entry.* The config's `pressure_advance`.
 
 The Tune PA row says which source set the K now running (`src/printer/pa_source.cpp#classify`):
@@ -276,12 +295,11 @@ What OrcaSlicer reads today (checked against `OrcaSlicer/OrcaSlicer` main, 2026-
   on tool changes, overriding whatever the printer had. HelixScreen's activation apply runs
   before the print and never during one, so what the slicer sends wins for that print (see
   [Which value applies](#which-value-applies)).
-- Python plugins (merged in PR #14530, 2.5.0-alpha) get **read-only** preset access
-  (`orca.host` `config_value` / `current_filament_presets`); writing presets is only
-  proposed (PR #16518). Network access goes through a per-plugin permission prompt.
+- Python plugins (checked in 2.5.5) can edit the active filament, process and printer presets, left unsaved for the
+  user, and can add presets through a local bundle. Network access goes through a per-plugin permission
+  prompt. `docs/devel/printer-research/PRINTER_MEASURED_PROFILE_TUNING.md` § "What Orca allows".
 
-So a plugin today can only read the Moonraker key above and show it next to the
-filament's `pressure_advance`. Once presets become writable it needs: the printer's
+No HelixScreen plugin exists yet. To carry K into Orca one needs: the printer's
 Moonraker URL from the physical printer preset, one `GET` of the key, a match from the
 selected filament preset to `filaments[<id>]` (by Spoolman filament id if the preset
 records one) or `extruders[<name>]` / `last`, and a write of `pressure_advance` with
@@ -339,7 +357,7 @@ Firmware behavior the overlay is built around:
   `pressure_advance` (an include, or a repeat in the same file) is commented out too; one the
   SAVE_CONFIG block holds refuses the save.
 
-Not yet verified on hardware: nothing in the fleet runs bleeding-edge-v2.
+Not yet verified on hardware. The fleet's V0 runs `tanh` (`linear_advance` 0.0183, `nonlinear_offset` 0.0988), so it can be.
 
 ## Mock
 

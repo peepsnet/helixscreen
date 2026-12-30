@@ -1,8 +1,8 @@
 // Copyright (C) 2026 356C LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The spool editor's state model, row by row against the transition table of
-// docs/devel/plans/2026-12-24-spool-editor-state-machine.md.
+// The spool editor's state model, row by row against the transition table in
+// docs/devel/FILAMENT_MANAGEMENT.md § "The lane spool editor (ui_ams_edit_overlay)".
 
 #include "spool_editor.h"
 
@@ -175,7 +175,7 @@ TEST_CASE("each event lands where the table says", "[ams_edit_overlay][editor_st
         {Start::Saving, K::Back, S::Saving, none, FX::Close},
         {Start::Saving, K::Saved, S::Showing, none, FX::Close},
         {Start::Saving, K::Failed, S::Editing, none, nothing},
-        {Start::SavingPick, K::Saved, S::Showing, none, FX::FetchRecord},
+        {Start::SavingPick, K::Saved, S::Showing, none, FX::Close},
         {Start::SavingPick, K::Failed, S::Showing, none, FX::FetchRecord},
         {Start::SavingRemove, K::Saved, S::Empty, none, nothing},
     };

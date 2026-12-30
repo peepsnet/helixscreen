@@ -159,6 +159,8 @@ static constexpr settings::PersistedSetting kSettings[] = {
     // Filament systems that run their own cooldown (AFC) want ours off.
     {"filament_auto_cooldown", "filament/auto_cooldown", Scope::PerPrinter, true, 1, 0, 1,
      "filament_auto_cooldown"},
+    {"ams_ask_same_spool", "ams/ask_same_spool", Scope::PerPrinter, true, 1, 0, 1,
+     "ams_ask_same_spool"},
     // #1335. Off: a popup the user did not ask for is opt-in.
     {"filament_auto_open_editor", "filament/auto_open_editor", Scope::PerPrinter, true, 0, 0, 1,
      "filament_auto_open_editor"},
@@ -320,6 +322,7 @@ void SettingsManager::init_subjects() {
         scanner_keymap_ = "qwerty";
     }
     spdlog::info("[SettingsManager] Loaded scanner keymap: {}", scanner_keymap_);
+    scanner_camera_ = config->get<std::string>("/scanner/camera", "");
 
     subjects_initialized_ = true;
 
@@ -540,7 +543,7 @@ std::string SettingsManager::get_toolhead_style_options() {
            "\nFlashForge AD5\nFlashForge Creator 5\nElegoo Centauri\nArtillery M1"
            "\nQidi\nSovol SV08\nMedusaHC\nSovol Zero"
            "\nAnycubic Kobra S1\nEVA\nQidi X-3\nCreality CR-10\nRatRig EVA 3\nRatRig V-Core "
-           "4\nPrusa MK4";
+           "4\nPrusa MK4\nElegoo Neptune 4\nSovol SV06\nSovol SV07\nSovol M1D";
 }
 
 void SettingsManager::on_language_changed() {
@@ -1056,6 +1059,18 @@ void SettingsManager::set_scanner_bt_address(const std::string& address) {
     scanner_bt_address_ = address;
     Config* config = Config::get_instance();
     config->set<std::string>("/scanner/bt_address", address);
+    config->save();
+}
+
+std::string SettingsManager::get_scanner_camera() const {
+    return scanner_camera_;
+}
+
+void SettingsManager::set_scanner_camera(const std::string& webcam_name) {
+    spdlog::info("[SettingsManager] set_scanner_camera('{}')", webcam_name);
+    scanner_camera_ = webcam_name;
+    Config* config = Config::get_instance();
+    config->set<std::string>("/scanner/camera", webcam_name);
     config->save();
 }
 

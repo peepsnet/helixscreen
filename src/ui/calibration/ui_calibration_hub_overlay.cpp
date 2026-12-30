@@ -18,6 +18,9 @@
 #include "printer_discovery.h"
 #include "printer_state.h"
 #if !defined(HELIX_PLATFORM_ESP32)
+#include "ui_max_flow_test_overlay.h"
+#include "ui_test_cube_overlay.h"
+
 #include "rotation_distance_runner.h"
 #include "skew_ring_runner.h"
 #include "tip_forming_runner.h"
@@ -41,6 +44,7 @@ bool tile_shows_reading(calibration::StepKind kind) {
     case StepKind::PressureAdvance:
     case StepKind::PressureAdvanceTuning:
     case StepKind::FirstLayerCoach:
+    case StepKind::MaxFlow:
         return true;
     // A result per axis, belt, screw, tool or band: the step's own screen shows it.
     case StepKind::InputShaper:
@@ -52,6 +56,7 @@ bool tile_shows_reading(calibration::StepKind kind) {
     case StepKind::TipForming:
     case StepKind::RotationDistance:
     case StepKind::SkewRing:
+    case StepKind::TestCube:
         break;
     }
     return false;
@@ -71,7 +76,7 @@ TileStatus tile_status(const calibration::StepInfo& step, const calibration::His
     if (in_config) {
         // Both axes' shapers fill a half-width tile at 800x480 on their own;
         // they only ever come from the config, so they need no label.
-        if (step.kind == calibration::StepKind::InputShaper) {
+        if (std::strcmp(step.id, "input_shaper") == 0) {
             return {*in_config, TileTone::Idle};
         }
         return {fmt::format(lv_tr("In config · {}"), *in_config), TileTone::Idle};
@@ -248,6 +253,18 @@ void init_calibration_hub_row_handler() {
          [](lv_event_t*) {
 #if !defined(HELIX_PLATFORM_ESP32)
              open_skew_ring_overlay();
+#endif
+         }},
+        {"on_test_cube_clicked",
+         [](lv_event_t*) {
+#if !defined(HELIX_PLATFORM_ESP32)
+             open_test_cube_overlay();
+#endif
+         }},
+        {"on_max_flow_test_clicked",
+         [](lv_event_t*) {
+#if !defined(HELIX_PLATFORM_ESP32)
+             open_max_flow_test_overlay();
 #endif
          }},
         {"on_guided_calibration_clicked",

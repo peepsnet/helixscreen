@@ -9,6 +9,7 @@
 
 #include "printer_capabilities_state.h"
 
+#include "calibration_routines.h"
 #include "camera_view_settings.h"
 #include "chamber_air_modes.h"
 #include "core/subject.h"
@@ -26,6 +27,8 @@
 #include "webcam_selection.h"
 
 #include <spdlog/spdlog.h>
+
+#include <algorithm>
 
 namespace helix {
 
@@ -327,11 +330,15 @@ void PrinterCapabilitiesState::set_hardware(const PrinterDiscovery& hardware,
     set_capability(Capability::CanAddPaCal, helix::pacal::can_add_measuring(hardware) ? 1 : 0);
     set_capability(Capability::HasStepperResonanceCal,
                    helix::stepper_resonance_cal::resolve(hardware).present() ? 1 : 0);
+    // The check pairs X moves with stepper_x and one accelerometer, which is another
+    // motor and another head where the firmware switches carriages with the tool.
     set_capability(
         Capability::SupportsRippleCheck,
-        helix::calibration::ripple::ripple_check_supported(
-            hardware.kinematics(), hardware.has_accelerometer(),
-            hardware.motor_geometry(helix::calibration::ripple::MotorId::StepperX).has_value())
+        !helix::calibration::firmware_measures_shapers(hardware) &&
+                helix::calibration::ripple::ripple_check_supported(
+                    hardware.kinematics(), hardware.has_accelerometer(),
+                    hardware.motor_geometry(helix::calibration::ripple::MotorId::StepperX)
+                        .has_value())
             ? 1
             : 0);
 

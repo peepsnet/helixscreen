@@ -24,8 +24,10 @@
 #include "thermal_rate_model.h"
 #include "z_offset_calibration_approach.h"
 #if !defined(HELIX_PLATFORM_ESP32)
+#include "max_flow_test.h"
 #include "print_area.h"
 #include "skew_ring.h"
+#include "test_cube_print.h"
 #endif
 
 namespace helix::calibration {
@@ -62,6 +64,7 @@ CatalogInputs catalog_inputs_from(const PrinterState& state) {
     in.has_bed_mesh = has(Capability::HasBedMesh);
     in.has_accelerometer = has(Capability::HasAccelerometer);
     in.routines = available_routine_ids(state.get_discovery());
+    in.firmware_measures_shapers = firmware_measures_shapers(state.get_discovery());
     in.has_pa_cal = has(Capability::HasPaCal);
     in.has_tool_offset_cal = has(Capability::HasToolOffsetCal);
     in.has_screws_tilt = has(Capability::HasScrewsTilt);
@@ -77,7 +80,7 @@ CatalogInputs catalog_inputs_from(const PrinterState& state) {
     in.has_extruder_drive = state.get_discovery().extruder_drive(
                                 state.temperature_state().active_extruder_name()) != nullptr;
 #endif
-    in.z_offset_reapplied_per_head = profile.z_offset_reapplied_per_head();
+    in.z_offset_cal_refused = profile.z_offset_cal_refused();
     in.z_strategy = profile.z_offset_calibration_strategy();
     in.scanning_probe = z_probe_scans();
     if (IMoonrakerAPI* api = get_moonraker_api(); api && api->advanced().has_bed_mesh()) {
@@ -85,6 +88,8 @@ CatalogInputs catalog_inputs_from(const PrinterState& state) {
     }
     const auto probe = z_probe_type();
     in.nozzle_contact_probe = sensors::probe_contacts_nozzle(probe);
+    in.z_offset_console_only = zoffset_cal::console_calibration_only(
+        zoffset_cal::run_strategy(in.z_strategy, probe), probe);
     const auto& hardware = state.get_discovery();
     in.probe_sets_nozzle_height =
         sensors::probe_sets_nozzle_height(probe) ||
@@ -92,10 +97,19 @@ CatalogInputs catalog_inputs_from(const PrinterState& state) {
         sensors::touch_z::firmware_touch_sets_z(hardware);
     const auto& controls = hardware.heater_controls_in_config();
     in.has_heated_bed = hardware.has_heater_bed();
+    in.nozzle_tunable =
+        hardware.pid_calibrate_allowed(state.temperature_state().active_extruder_name());
+    in.bed_tunable = hardware.pid_calibrate_allowed("heater_bed");
 #if !defined(HELIX_PLATFORM_ESP32)
-    // The firmware ships neither the ring's toolpaths nor its screen.
+    // The firmware ships neither the printed parts' toolpaths nor their screens.
     if (const auto area = helix::tuning::print_area_of(state)) {
         in.skew_ring_fits = helix::skew_ring::pick_ring(*area).has_value();
+        in.test_cube_fits =
+            helix::toolpath::fits(helix::test_cube::kModel, helix::test_cube::kSizeMm, *area);
+        helix::flow_test::PrintParams flow;
+        flow.area = *area;
+        in.max_flow_test_fits =
+            helix::flow_test::layout(flow, helix::flow_test::flows_over({10.0, 20.0})).has_value();
     }
 #endif
     in.nozzle_tuned = controls.count(state.temperature_state().active_extruder_name()) != 0;
@@ -128,9 +142,13 @@ HeaterPricing price_heater(PrinterState& state, const std::string& heater, int t
 }
 
 std::vector<HeaterPricing> heater_pricing(PrinterState& state) {
-    std::vector<HeaterPricing> out{
-        price_heater(state, state.temperature_state().active_extruder_name(), kRunNozzleTempC)};
-    if (state.get_discovery().has_heater_bed()) {
+    std::vector<HeaterPricing> out;
+    const auto& hardware = state.get_discovery();
+    const std::string nozzle = state.temperature_state().active_extruder_name();
+    if (hardware.pid_calibrate_allowed(nozzle)) {
+        out.push_back(price_heater(state, nozzle, kRunNozzleTempC));
+    }
+    if (hardware.has_heater_bed() && hardware.pid_calibrate_allowed("heater_bed")) {
         out.push_back(price_heater(state, "heater_bed", kRunBedTempC));
     }
     return out;

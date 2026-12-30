@@ -149,6 +149,10 @@ class MoonrakerClient : public hv::WebSocketClient, public IMoonrakerClient {
         discovery_.clear_cache();
     }
 
+    [[nodiscard]] bool discovery_completed() const override {
+        return discovery_.is_completed();
+    }
+
     void set_non_tool_extruders(std::vector<std::string> names) override {
         discovery_.set_non_tool_extruders(std::move(names));
     }
@@ -208,6 +212,8 @@ class MoonrakerClient : public hv::WebSocketClient, public IMoonrakerClient {
      * @return Subscription ID for later unsubscription (0 = invalid/failed)
      */
     SubscriptionId register_notify_update(helix::SharedCallback<void(const json&)> cb) override;
+    SubscriptionId
+    register_notify_frame(helix::SharedCallback<void(const NotificationPtr&)> cb) override;
 
     /**
      * @brief Unsubscribe from status update notifications
@@ -698,8 +704,12 @@ class MoonrakerClient : public hv::WebSocketClient, public IMoonrakerClient {
      * start, so without this a printer faulted at connect reads as the SHUTDOWN
      * placeholder with no reason. The first request goes out immediately rather
      * than on the next health tick. Any thread.
+     *
+     * @param server_reports_error server.info already answered "error":
+     *        PrinterState takes ERROR at once, with no reason until printer.info
+     *        answers, and a poll that runs overdue raises no klippy_never_ready.
      */
-    void poll_klippy_state_until_settled();
+    void poll_klippy_state_until_settled(bool server_reports_error = false);
 
     /**
      * @brief Dispatch printer status to all registered notify callbacks
@@ -800,7 +810,7 @@ class MoonrakerClient : public hv::WebSocketClient, public IMoonrakerClient {
 
     // Notification callbacks (protected to allow mock to trigger notifications)
     // Map of subscription ID -> callback for O(1) unsubscription
-    std::map<SubscriptionId, helix::SharedCallback<void(const json&)>> notify_callbacks_;
+    std::map<SubscriptionId, helix::SharedCallback<void(const NotificationPtr&)>> notify_callbacks_;
     std::atomic<SubscriptionId> next_subscription_id_{1}; // Start at 1 (0 = invalid)
     std::mutex callbacks_mutex_; // Protect notify_callbacks_ and method_callbacks_
 
@@ -988,6 +998,9 @@ class MoonrakerClient : public hv::WebSocketClient, public IMoonrakerClient {
         std::atomic<bool> in_flight{false};
         /// Started by a discovery that deferred, rather than by Klippy going away.
         std::atomic<bool> for_discovery{false};
+        /// Moonraker named Klippy's state, so an unanswered poll is not a
+        /// Klipper that never came up.
+        std::atomic<bool> server_reports_error{false};
         /// That discovery can run now: the next health tick past rerun_not_before
         /// reruns it.
         std::atomic<bool> rediscover{false};

@@ -5,14 +5,9 @@
 #include "../test_helpers/ad5x_ifs_test_fixtures.h"
 #include "../test_helpers/backend_user_edit.h"
 #include "../test_helpers/mock_printer.h"
-#include "../test_helpers/unique_temp_dir.h"
-#include "../test_helpers/update_queue_test_access.h"
-#include "../ui_test_utils.h"
 #include "ams_backend_ad5x_ifs.h"
 #include "ams_backend_afc.h"
 #include "ams_types.h"
-#include "app_globals.h"
-#include "filament_database.h"
 #include "filament_slot_override.h"
 #include "filament_slot_override_store.h"
 #include "lane_source_store.h"
@@ -31,7 +26,6 @@
 #include <optional>
 #include <sstream>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
 #include "../catch_amalgamated.hpp"
@@ -89,7 +83,10 @@ TEST_CASE_METHOD(RegisteredAd5xIfs, "AD5X IFS layers each lane's own record over
     CHECK(partial.remaining_weight_g == -1.0f);
     CHECK(partial.total_weight_g == -1.0f);
 
-    // A lane with no record takes a whole edit.
+    // A lane with no record takes a whole edit, once the printer's file has it.
+    const Ad5xIfsTmpCacheDir dir("whole_edit");
+    Ad5xIfsTestAccess::set_local_adventurer_json_path(backend,
+                                                      (dir.path / "Adventurer5M.json").string());
     SlotInfo edit;
     edit.color_rgb = 0xAABBCC;
     edit.material = "PETG";
@@ -308,6 +305,11 @@ TEST_CASE("AD5X IFS apply_user_edit _IFS_VARS payload merges the edited lane wit
     }
     CHECK(colors_ok);
     CHECK(types_ok);
+
+    // No color goes to the plugin as the file has it, never as a gray.
+    edit.color_rgb = helix::kAmsDefaultSlotColor;
+    helix::test::edit_slot_as_user(backend, 0, edit);
+    CHECK(backend.any_gcode_starts_with("_IFS_VARS colors=\"['161616', '112233'"));
 }
 
 // _IFS_VARS mirror: when an external CHANGE_ZCOLOR fires, parse_adventurer_json

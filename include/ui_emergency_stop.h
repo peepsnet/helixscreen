@@ -144,7 +144,7 @@ class EmergencyStopOverlay {
      */
     void deinit_subjects();
 
-    /// The estop_visible subject (1 while a job holds the machine).
+    /// The estop_visible subject: 1 while the E-Stop buttons show.
     lv_subject_t* get_visible_subject() {
         return &estop_visible_;
     }
@@ -167,6 +167,15 @@ class EmergencyStopOverlay {
     void create();
 
     /**
+     * @brief Act on a press of an emergency stop control
+     *
+     * Stops at once, or opens the confirmation dialog when the setting requires
+     * it; a press while that dialog is up confirms. Never refuses for an idle
+     * printer. Main thread only.
+     */
+    void handle_click();
+
+    /**
      * @brief Force visibility update
      *
      * Recalculates and applies estop_visible subject based on current
@@ -186,6 +195,10 @@ class EmergencyStopOverlay {
      */
     void acquire_machine_busy();
     void release_machine_busy();
+
+    /// A full-screen view that hides the navbar is up, so an idle E-Stop stays away.
+    /// One a job needs shows regardless.
+    void set_navbar_covered(bool covered);
 
     /**
      * @brief Set whether confirmation dialog is required
@@ -333,6 +346,14 @@ class EmergencyStopOverlay {
     // cancel_recovery_recheck_timer().
     lv_timer_t* recovery_recheck_timer_ = nullptr;
 
+    // One-shot hold on an ERROR that has no reason yet. Cancelled from
+    // deinit_subjects() and the destructor.
+    lv_timer_t* klippy_reason_wait_timer_ = nullptr;
+
+    // An ERROR with no reason has not had its dialog: it is being held, or a
+    // powered-off device dropped it. The reason arriving asks again. Main thread.
+    bool klippy_reason_owed_ = false;
+
     // Consecutive re-checks show_recovery_for_main() declined for the currently
     // latched reason. Bounds the retry loop that follows a decline: the setup
     // wizard can hold its guard true for as long as the user takes over it, and
@@ -343,6 +364,9 @@ class EmergencyStopOverlay {
 
     // Visibility subject (1=visible, 0=hidden) - drives XML bindings
     helix::Subject estop_visible_{};
+    // 1 while a job or an app script holds the machine, whether or not the
+    // button also shows when idle.
+    helix::Subject machine_held_{};
 
     // Recovery dialog subjects (drive XML bindings in klipper_recovery_dialog.xml)
     helix::Subject recovery_title_subject_{};
@@ -366,6 +390,7 @@ class EmergencyStopOverlay {
 
     // Holds taken through acquire_machine_busy(). Main thread only.
     int machine_busy_count_ = 0;
+    bool navbar_covered_ = false; ///< set_navbar_covered()
 
     // RAII subject manager for automatic cleanup
     SubjectManager subjects_;
@@ -375,9 +400,9 @@ class EmergencyStopOverlay {
     ObserverGuard klippy_state_observer_;
     ObserverGuard klippy_message_observer_;
     ObserverGuard wizard_observer_;
+    ObserverGuard always_visible_observer_;
 
     // Event handlers
-    void handle_click();
     void execute_emergency_stop();
     void begin_lock_hold();
     /// Advances the hold's fill; true when it completed and fired the stop.
@@ -430,6 +455,14 @@ class EmergencyStopOverlay {
     void cancel_recovery_recheck_timer();
 
     static void recovery_recheck_cb(lv_timer_t* timer);
+
+    /// How long an ERROR with no reason waits for one before the dialog opens
+    /// with generic text. printer.info normally answers well inside this.
+    static constexpr uint32_t kKlippyReasonWaitMs = 2000;
+
+    /// Stop waiting: a dialog is being built, or the session is torn down.
+    void cancel_klippy_reason_wait();
+    static void klippy_reason_wait_cb(lv_timer_t* timer);
     /// Main-thread half of show_recovery_for(). Reads and writes
     /// recovery_dialog_/recovery_reason_ and queries ModalStack, none of which
     /// may be touched from the libhv thread.
@@ -440,7 +473,7 @@ class EmergencyStopOverlay {
     ///         pending_recovery_reason_ to get here must put it back rather than
     ///         treat the decline as delivery. true when the dialog was shown,
     ///         queued, or is already up.
-    bool show_recovery_for_main(RecoveryReason reason);
+    bool show_recovery_for_main(RecoveryReason reason, bool may_wait_for_reason = true);
     void dismiss_recovery_dialog();
     void update_recovery_dialog_content();
 

@@ -11,13 +11,14 @@
 #include "json_utils.h"
 #include "netd_test_server.h"
 #include "printer_event_journal.h"
+#include "system/bundle_send_limiter.h"
 #include "system/bundle_timeline.h"
 #include "system/debug_bundle_collector.h"
+#include "system/text_sanitizer.h"
 #include "wifi_saved_config.h"
 
 #include <spdlog/spdlog.h>
 
-#include <algorithm>
 #include <atomic>
 #include <ctime>
 #include <filesystem>
@@ -42,7 +43,7 @@ using json = nlohmann::json;
  * file of cleartext PSKs must not become a second, worse exit.
  *
  * collect_platform_files() uses an explicit allowlist (see
- * platform_diagnostic_files() in debug_bundle_collector.cpp) and
+ * platform_diagnostic_files() in debug_bundle_collector_moonraker.cpp) and
  * collect_sanitized_settings() reads only settings.json — neither names the
  * wifi store today, so this test is expected to PASS immediately. Its job is
  * to keep that true as a regression guard: something has to fail loudly the
@@ -449,7 +450,7 @@ TEST_CASE("A local moonraker.log reaches the bundle with its credentials redacte
  * by its key or by the shape of its value, while plain settings still read.
  */
 TEST_CASE("A crypt record is redacted under a key no pattern names", "[debug-bundle][security]") {
-    const std::string out = helix::DebugBundleCollector::sanitize_value(
+    const std::string out = helix::sanitize_value(
         "stored pbkdf2-sha512$210000$0011223344556677$ffeeddccbbaa99887766 for user");
     CHECK(out.find("0011223344556677") == std::string::npos);
     CHECK(out.find("stored") != std::string::npos);
@@ -565,6 +566,7 @@ class DebugBundleModalFixture : public LVGLUITestFixture {
 
         url_.set(stub_.url());
         opt_in_.set("1");
+        helix::BundleSendLimiter::instance().reset_for_test();
         helix::DebugBundleCollector::set_collect_override_for_test(
             [this](const helix::BundleOptions&) {
                 while (!release_collect_) {

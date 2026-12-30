@@ -28,6 +28,7 @@
 #include "system/telemetry_manager.h"
 #endif
 #include "thermal_rate_model.h"
+#include "tuning_test_print.h"
 #include "width_sensor_manager.h"
 #include "wizard_config_paths.h"
 
@@ -2022,6 +2023,46 @@ std::string PrinterDetector::get_print_start_profile(const std::string& printer_
     return printer_field(printer_name, "print_start_profile");
 }
 
+helix::tuning::TestPrintEntry PrinterDetector::get_test_print(const std::string& printer_name) {
+    using helix::json_util::safe_string;
+    helix::tuning::TestPrintEntry out;
+    const EntryPtr entry = printer_member(printer_name, "test_print");
+    if (entry == nullptr) {
+        return out;
+    }
+    std::string wrong = entry->is_object() ? "" : "not an object";
+    for (const auto& [key, text] : {std::pair{"start", &out.commands.start},
+                                    {"filament_change", &out.commands.filament_change},
+                                    {"end", &out.commands.end}}) {
+        const json* value = helix::json_util::find_member(*entry, key);
+        if (value != nullptr && !value->is_string()) {
+            wrong = std::string(key) + " is no text";
+        } else {
+            *text = safe_string(*entry, key);
+        }
+    }
+    if (const json* confirm = helix::json_util::find_member(*entry, "confirm")) {
+        if (confirm->is_boolean()) {
+            out.confirm = confirm->get<bool>();
+        } else {
+            wrong = "confirm is not true or false";
+        }
+    }
+    if (const auto unknown = helix::tuning::unknown_placeholder(out.commands); !unknown.empty()) {
+        wrong = unknown + " is no placeholder";
+    }
+    if (!wrong.empty()) {
+        // Every screen that offers a test print asks again: one line is enough.
+        static std::string reported;
+        if (reported != printer_name + wrong) {
+            reported = printer_name + wrong;
+            spdlog::warn("[PrinterDetector] test_print of '{}' ignored: {}", printer_name, wrong);
+        }
+        return {};
+    }
+    return out;
+}
+
 std::map<int, int>
 PrinterDetector::get_print_start_default_phases(const std::string& printer_name) {
     std::map<int, int> result;
@@ -2467,6 +2508,8 @@ bool PrinterDetector::auto_detect_and_save(const helix::PrinterDiscovery& discov
 
     // Update PrinterState so home panel gets correct image and capabilities
     get_printer_state().set_printer_type_sync(result.type_name);
+    // Discovery named the fans before the preset's names were there to read.
+    get_printer_state().refresh_translated_texts();
 
     return true;
 }

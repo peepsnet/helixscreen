@@ -7,12 +7,10 @@
 #include "../test_helpers/print_state_test_drivers.h"
 #include "ams_backend_mock.h"
 #include "ams_backend_qidi.h"
-#include "ams_device_action_value.h"
 #include "ams_error.h"
 #include "ams_types.h"
 #include "ams_unit_link.h"
 #include "app_globals.h"
-#include "core/text_io.h"
 #include "core/update_queue.h"
 #include "filament_slot_override.h"
 #include "filament_slot_override_store.h"
@@ -23,11 +21,13 @@
 #include "printer_state.h"
 #include "settings_manager.h"
 #include "test_helpers/backend_harness.h"
+#include "test_helpers/held_clear_test_access.h"
 #include "test_helpers/qidi_box_test_access.h"
 #include "test_helpers/registered_backend.h"
 #include "test_helpers/seeded_override.h"
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -45,53 +45,91 @@ using helix::test::clear_as_the_menu_does;
 using helix::test::kControllerGenericPla;
 using helix::test::kStockFilasExcerpt;
 using helix::test::make_controller_slot_notification;
-using helix::test::QidiHomingGuardFixture;
 using helix::test::QidiTmpCacheDir;
 using helix::test::RecordingQidiBackend;
-using helix::test::RecordingQidiWithApi;
 
-TEST_CASE_METHOD(QidiHomingGuardFixture,
-                 "QIDI load/unload/change_tool refuse while PRINTING, proceed while PAUSED",
-                 "[ams][qidi_box][homing_guard]") {
-    auto check_refused = [](helix::AmsError err, const std::vector<std::string>& sent,
-                            const std::string& expected_msg) {
-        CHECK_FALSE(err.success());
-        CHECK(err.result == helix::AmsResult::WRONG_STATE);
-        CHECK(err.user_msg == expected_msg);
-        CHECK(sent.empty());
+// Pausing to swap a spool is how a runout is recovered from, and nothing the Box is sent homes
+// a homed printer.
+TEST_CASE("QIDI Box load, unload and tool change refuse while printing, not while paused",
+          "[ams][qidi_box][homing_guard]") {
+    using Op = std::function<helix::AmsError(RecordingQidiBackend&)>;
+    const Op ops[] = {[](auto& b) { return b.load_filament(2); },
+                      [](auto& b) { return b.unload_filament(1); },
+                      [](auto& b) { return b.change_tool(0); }};
+    MockPrinter printer;
+    helix::test::StartedBackend<RecordingQidiBackend> backend(&printer.api);
+    QidiBoxTestAccess::set_fw_caps(backend, /*m603=*/true, /*clear_nozzle=*/false);
+    fire_vars(backend, json{{"last_load_slot", "slot1"}});
+    for (const auto state : {helix::PrintJobState::PRINTING, helix::PrintJobState::PAUSED}) {
+        const bool runs = state == helix::PrintJobState::PAUSED;
+        helix::test::set_wire_state(printer.state, state);
+        for (const Op& op : ops) {
+            CAPTURE(runs, &op - ops);
+            backend.sent.clear();
+            const helix::AmsError err = op(backend);
+            CHECK(err.success() == runs);
+            CHECK(backend.sent.empty() != runs);
+            CHECK((err.suggestion.find("Pause the print") != std::string::npos) != runs);
+        }
+    }
+}
+
+TEST_CASE("QIDI Box turns the nozzle off after a load or unload that failed, not in a print",
+          "[ams][qidi_box][homing_guard]") {
+    using E = MoonrakerErrorType;
+    using P = helix::PrintJobState;
+    struct Row {
+        E error;
+        P state;
+        bool cools;
     };
-
-    SECTION("PRINTING blocks all three ops") {
-        const std::string msg = "Cannot run filament operation while printing";
-        set_print_state(helix::PrintJobState::PRINTING);
-        check_refused(backend->load_filament(2), backend->sent, msg);
-        check_refused(backend->unload_filament(1), backend->sent, msg);
-        check_refused(backend->change_tool(0), backend->sent, msg);
-        // QIDI does not self-home, so pausing is a recovery it can honour —
-        // the copy says so rather than "finish or cancel the print".
-        CHECK(backend->load_filament(2).suggestion.find("Pause the print") != std::string::npos);
+    for (const Row& row :
+         {Row{E::JSON_RPC_ERROR, P::STANDBY, true}, Row{E::TIMEOUT, P::STANDBY, true},
+          Row{E::JSON_RPC_ERROR, P::PRINTING, false}, Row{E::JSON_RPC_ERROR, P::PAUSED, false},
+          Row{E::TIMEOUT, P::PAUSED, false}, Row{E::NOT_READY, P::STANDBY, false}}) {
+        for (const bool load : {true, false}) {
+            CAPTURE(static_cast<int>(row.error), static_cast<int>(row.state), load);
+            MockPrinter printer;
+            helix::test::StartedBackend<RecordingQidiBackend> backend(&printer.api);
+            QidiBoxTestAccess::set_fw_caps(backend, /*m603=*/true, /*clear_nozzle=*/false);
+            fire_vars(backend, json{{"last_load_slot", "slot1"}});
+            helix::test::set_wire_state(printer.state, P::STANDBY);
+            backend.hold = true;
+            REQUIRE((load ? backend.load_filament(1) : backend.unload_filament(1)).success());
+            CHECK(backend.load_filament(3).result == helix::AmsResult::BUSY);
+            backend.sent.clear();
+            helix::test::set_wire_state(printer.state, row.state);
+            backend.answer_failed(row.error);
+            helix::ui::UpdateQueue::instance().drain();
+            std::vector<std::string> expected;
+            if (row.error == E::TIMEOUT) {
+                // The script may still be loading: the heat goes once Klipper is through it.
+                expected.push_back("M400");
+                CHECK(backend.sent == expected);
+                backend.answer_ran();
+                helix::ui::UpdateQueue::instance().drain();
+            }
+            if (row.cools) {
+                expected.push_back("M104 S0");
+            }
+            CHECK(backend.sent == expected);
+        }
     }
+}
 
-    SECTION("PAUSED permits all three ops — QIDI does not self-home") {
-        // Pause-then-swap is the runout / colour-change recovery workflow, and
-        // nothing QIDI dispatches homes on its own: the unload is M603, and the
-        // only toolhead move in the load path (CLEAR_NOZZLE) is routed through
-        // ensure_homed_then() precisely BECAUSE the stock macro has no homing
-        // guard of its own. ensure_homed_then() emits G28 only when
-        // toolhead.homed_axes lacks "xyz", which a paused print never does, and
-        // Layer 1 (reject_homing_during_active_print) would refuse it anyway.
-        // Only AmsBackend::filament_ops_self_home() backends (AD5X IFS) still
-        // refuse here — see test_ams_paused_filament_ops.cpp.
-        set_print_state(helix::PrintJobState::PAUSED);
-        REQUIRE(backend->load_filament(2).success());
-        CHECK_FALSE(backend->sent.empty());
-        backend->sent.clear();
-        REQUIRE(backend->unload_filament(1).success());
-        CHECK_FALSE(backend->sent.empty());
-        backend->sent.clear();
-        REQUIRE(backend->change_tool(0).success());
-        CHECK_FALSE(backend->sent.empty());
-    }
+TEST_CASE("QIDI Box sends nothing of a load whose homing failed", "[ams][qidi_box][homing_guard]") {
+    get_printer_state().update_from_status(
+        json{{"webhooks", {{"state", "ready"}}}, {"toolhead", {{"homed_axes", ""}}}});
+    helix::ui::UpdateQueue::instance().drain_until_empty();
+    helix::test::StartedBackend<AmsBackendQidi> backend;
+    REQUIRE(backend.load_filament(2).success());
+    MoonrakerError err;
+    err.type = MoonrakerErrorType::JSON_RPC_ERROR;
+    err.message = "Endstop x still triggered after retract";
+    backend.wire().fake_client().rpc_calls.back().error_cb(err);
+    helix::ui::UpdateQueue::instance().drain_until_empty();
+    CHECK(helix::test::sent_scripts(backend.wire()) == std::vector<std::string>{"G28"});
+    CHECK(backend.get_current_action() == helix::AmsAction::ERROR);
 }
 
 TEST_CASE("QIDI Box only a changed tag after the first one clears a user edit", "[ams][qidi_box]") {
@@ -126,6 +164,7 @@ TEST_CASE("QIDI Box only a changed tag after the first one clears a user edit", 
 
     // A different spool's tag: new ids on all three fields.
     fire_vars(backend, json{{"filament_slot0", 11}, {"color_slot0", 2}, {"vendor_slot0", 2}});
+    helix::HeldClearTestAccess::pass_delay(backend);
     CHECK_FALSE(QidiBoxTestAccess::get_override(backend, 0).has_value());
     CHECK(mock_printer.client.mock_db_get("lane_data", "lane1").is_null());
     const auto lane = helix::ams::lane_sources(harness.lane(0));
@@ -243,18 +282,8 @@ TEST_CASE("QIDI Box clearing a slot drops the edit, its records and the linked b
     REQUIRE(backend.get_slot_info(0).brand == "Polymaker");
     REQUIRE(backend.get_slot_info(0).spool_name == "PolyLite Red");
 
-    SlotInfo cleared = backend.get_slot_info(0);
-    cleared.material.clear();
-    cleared.color_rgb = kAmsDefaultSlotColor;
-    cleared.color_name.clear();
-    cleared.multi_color_hexes.clear();
-    cleared.brand.clear();
-    cleared.catalog_id.clear();
-    cleared.product_name.clear();
-    cleared.clear_spoolman_link();
-    cleared.remaining_weight_g = -1;
-    cleared.total_weight_g = -1;
-    helix::test::edit_slot_as_user(backend, 0, cleared);
+    helix::test::edit_slot_as_user(backend, 0,
+                                   helix::test::funnel_cleared_copy(backend.get_slot_info(0)));
 
     CHECK(backend.get_slot_info(0).brand.empty());
     CHECK(backend.get_slot_info(0).spool_name.empty());
@@ -423,6 +452,11 @@ TEST_CASE("QIDI Box a restart compares against the fingerprint the record carrie
         // after restart is a comparison, not a first observation.
         REQUIRE(QidiBoxTestAccess::get_override(*session2, 0).has_value());
         fire_vars(*session2, json{{"filament_slot0", 11}, {"color_slot0", 2}, {"vendor_slot0", 2}});
+        // A read that fails says nothing about the record; the next one decides.
+        mock_printer.client.fail_next("server.database.get_item");
+        helix::HeldClearTestAccess::pass_delay(*session2);
+        CHECK(QidiBoxTestAccess::get_override(*session2, 0).has_value());
+        helix::HeldClearTestAccess::pass_delay(*session2);
         CHECK_FALSE(QidiBoxTestAccess::get_override(*session2, 0).has_value());
         CHECK(mock_printer.client.mock_db_get("lane_data", "lane1").is_null());
         // The new tag's identity is what the slot shows.
@@ -447,11 +481,8 @@ TEST_CASE("QIDI Box a restart compares against the fingerprint the record carrie
 // observation and outlives that start, so it must follow the backend's pointer
 // to its store rather than hold the store: the one the last read saw is freed.
 //
-// The edit leaves for Klipper before the restart and its answer lands after
-// it. An edit that began inside the window would be refused one layer up
-// (AmsState refuses an edit while the lane records are unread); one already
-// sent has its record staged when its answer arrives, whichever store is open
-// then. Its own save waits for the new store's read, and the fingerprint a
+// The record in that window is the user's edit, put back by the refusal of a Clear Spool that
+// left before the restart. Its own save waits for the new store's read, and the fingerprint a
 // poll confirms must not slip past that gate through the old store.
 //
 // Break: bind the sink to override_store_.get() instead of override_store_.
@@ -480,25 +511,23 @@ TEST_CASE("QIDI Box a restarted backend's fingerprint sink names no replaced sto
     poll(tag);
     REQUIRE(QidiBoxTestAccess::last_fingerprint(backend, 0) == "1|18");
 
-    // The user's edit is on its way to Klipper, its answer not back yet.
+    const auto recorded = [&] { return QidiBoxTestAccess::get_override(backend, 0).has_value(); };
     SlotInfo edited = backend.get_slot_info(0);
-    edited.material = "ABS";
-    edited.brand = "eSUN";
-    edited.color_rgb = 0x060606u;
-    backend.hold = true;
+    edited.spool_name = "Shelf";
     REQUIRE(backend.commit_user_edit(0, backend.get_slot_info(0), edited).success());
-    REQUIRE(backend.held_complete);
+    backend.hold = true;
+    clear_as_the_menu_does(backend, 0);
     backend.hold = false;
+    REQUIRE_FALSE(recorded());
+    REQUIRE(mock_printer.client.mock_db_get("lane_data", "lane1").is_null());
 
     // A restart frees that store and opens another, whose first read is held.
     // This window is where a sink holding the old store would write through it.
     mock_printer.client.defer_next("server.database.get_item");
     QidiBoxTestAccess::start_load(backend);
     REQUIRE_FALSE(backend.lane_records_ready());
-
-    // Klipper's answer lands in that window and stages the edit's record.
-    backend.held_complete();
-    REQUIRE(QidiBoxTestAccess::get_override(backend, 0).has_value());
+    backend.answer_failed();
+    REQUIRE(recorded());
 
     // The Box still states the ids the baseline holds: the same spool again.
     // The new store has not read, so the gate that refused the record's own
@@ -630,6 +659,7 @@ TEST_CASE("QIDI Box string ids swap-check a slot by id, colour and material",
         fire_vars(backend,
                   json{{"filament_slot0", "QFB10"}, {"color_slot0", json::array({"228332"})}});
         CHECK(QidiBoxTestAccess::last_fingerprint(backend, 0) == "QFB10|#228332");
+        helix::HeldClearTestAccess::pass_delay(backend);
         CHECK_FALSE(kept(backend));
     }
     { // our own edit's writes landing one at a time are not a swap
@@ -662,6 +692,7 @@ TEST_CASE("QIDI Box string ids swap-check a slot by id, colour and material",
         CHECK(kept(backend));
         controller(backend, 3, "QFB10", "ABS");
         fire_vars(backend, json{{"filament_slot0", "QFB10"}, {"color_slot0", white_list}});
+        helix::HeldClearTestAccess::pass_delay(backend);
         CHECK_FALSE(kept(backend));
     }
     // A product id nothing has described defers the check to its description.
@@ -676,6 +707,7 @@ TEST_CASE("QIDI Box string ids swap-check a slot by id, colour and material",
         CHECK(kept(backend));
         controller(backend, 0, "QFA90", same_material ? "PLA" : "PETG");
         CHECK(QidiBoxTestAccess::last_fingerprint(backend, 0) == "QFA90|#FAFAFA");
+        helix::HeldClearTestAccess::pass_delay(backend);
         CHECK(kept(backend) == same_material);
     }
     // A type-only delta names no id, so it must not re-pair QFA90.
@@ -695,14 +727,14 @@ namespace {
 
 /// A QIDI box whose unit reports its link: the gate it runs (print-active only)
 /// still asks it.
-class LinkedQidi : public RecordingQidiWithApi, public helix::IUnitLink {
+class LinkedQidi : public RecordingQidiBackend, public helix::IUnitLink {
   public:
-    using RecordingQidiWithApi::RecordingQidiWithApi;
+    using RecordingQidiBackend::RecordingQidiBackend;
     [[nodiscard]] void* capability(helix::TypeTag tag) override {
         if (tag == helix::type_tag<helix::IUnitLink>()) {
             return static_cast<helix::IUnitLink*>(this);
         }
-        return RecordingQidiWithApi::capability(tag);
+        return RecordingQidiBackend::capability(tag);
     }
     [[nodiscard]] helix::AmsError link_refusal() const override {
         return offline ? helix::AmsErrorHelper::unit_offline("test unit offline")
@@ -713,11 +745,9 @@ class LinkedQidi : public RecordingQidiWithApi, public helix::IUnitLink {
 
 } // namespace
 
-TEST_CASE_METHOD(QidiHomingGuardFixture, "QIDI filament ops refuse while the unit reports no link",
-                 "[ams][qidi_box][2240]") {
-    LinkedQidi qidi(api.get(), &mock_client);
+TEST_CASE("QIDI filament ops refuse while the unit reports no link", "[ams][qidi_box][2240]") {
+    helix::test::StartedBackend<LinkedQidi> qidi;
     QidiBoxTestAccess::set_fw_caps(qidi, /*m603=*/true, /*clear_nozzle=*/false);
-    set_print_state(helix::PrintJobState::STANDBY);
 
     qidi.offline = true;
     CHECK(qidi.load_filament(2).result == helix::AmsResult::NOT_CONNECTED);

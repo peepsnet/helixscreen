@@ -1,21 +1,15 @@
 // Copyright (C) 2025-2026 356C LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/**
- * @file test_crash_reporter.cpp
- * @brief Tests for CrashReporter - crash report collection,
- *        formatting, GitHub URL generation, and file lifecycle.
- */
-
 #include "system/crash_history.h"
 #include "system/crash_record.h"
 #include "system/crash_reporter.h"
+#include "system/text_sanitizer.h"
 
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
 #include "../catch_amalgamated.hpp"
@@ -172,7 +166,7 @@ TEST_CASE_METHOD(CrashReporterTestFixture,
 
     auto report = cr.collect_report();
     CHECK(report.kill.cause == "oom_kill_on_system");
-    CHECK(report.kill.is_oom());
+    CHECK(report.kill.oom_scope() == cr_rec::OomScope::System);
 
     const auto j = cr.report_to_json(report);
     CHECK(j.value("kill_cause", "") == "oom_kill_on_system");
@@ -211,7 +205,7 @@ TEST_CASE_METHOD(CrashReporterTestFixture,
         cr_rec::format_kill_record(ev, "1.2.3", 1707350400, "watchdog"), 0));
 
     auto report = cr.collect_report();
-    CHECK(report.kill.cause == "oom_kill_in_cgroup");
+    CHECK(report.kill.oom_scope() == cr_rec::OomScope::Cgroup);
     const auto j = cr.report_to_json(report);
     CHECK(j.value("kill_oom_constraint", "") == "CONSTRAINT_MEMCG");
     CHECK(j.value("kill_oom_memcg", "") == "/ext/firmware-config");
@@ -387,6 +381,30 @@ TEST_CASE_METHOD(CrashReporterTestFixture,
     CHECK_FALSE(j.contains("fault_addr"));
     CHECK_FALSE(j.contains("fault_code"));
     CHECK_FALSE(j.contains("registers"));
+}
+
+TEST_CASE_METHOD(CrashReporterTestFixture,
+                 "CrashReporter: nothing that leaves the device carries personal data",
+                 "[crash_reporter][bundle]") {
+    std::string src = __FILE__;
+    std::ifstream file(src.substr(0, src.rfind("tests/unit/")) +
+                       "server/crash-worker/src/__tests__/public-scrub-cases.json");
+    const json cases = json::parse(file, nullptr, false);
+    REQUIRE(cases.is_array());
+    for (const auto& row : cases) {
+        INFO(row[0]);
+        CHECK(helix::sanitize_public_text(row[0].get<std::string>()) == row[1].get<std::string>());
+    }
+
+    write_crash_file();
+    write_log_file("home /home/jdoe/x\n");
+    auto report = cr.collect_report();
+    report.exception_what = "open /home/jdoe/x";
+    report.recent_errors = {"open /home/jdoe/x"};
+    for (const std::string& out : {cr.report_to_json(report).dump(), cr.report_to_text(report),
+                                   cr.generate_github_url(report)}) {
+        CHECK(out.find("jdoe") == std::string::npos);
+    }
 }
 
 TEST_CASE_METHOD(CrashReporterTestFixture, "CrashReporter: the text of a full record is readable",

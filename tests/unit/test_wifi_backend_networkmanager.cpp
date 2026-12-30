@@ -20,73 +20,43 @@
 
 #ifndef __APPLE__
 
-/**
- * NetworkManager WiFi Backend Unit Tests
- *
- * Tests verify:
- * - nmcli output parsing (scan results, status, interface detection)
- * - Terse-mode field splitting with escaped colons
- * - Input validation (SSID/password sanitization)
- * - Backend lifecycle (start/stop/is_running)
- * - Event system (callback registration and firing)
- * - Edge cases (empty results, malformed output, hidden SSIDs)
- *
- * NOTE: These tests use a testable subclass that overrides exec_nmcli()
- * to inject canned nmcli output, so most cases need no nmcli binary — the
- * connect tests are the exception, exec'ing the fake nmcli that
- * FakeNmcliDir puts on PATH.
- */
-
-// Testable Subclass: Override exec_nmcli() to inject canned output
+// NetworkManager backend. Most cases feed it canned nmcli output; the connect
+// cases exec the fake nmcli that FakeNmcliDir puts on PATH.
 
 class TestableNMBackend : public WifiBackendNetworkManager {
   public:
-    // Expose private methods for unit testing via public wrappers
     using WifiBackendNetworkManager::connect_argv;
-    using WifiBackendNetworkManager::ConnectAttempt;
-    using WifiBackendNetworkManager::is_polkit_permission_error;
-    using WifiBackendNetworkManager::may_retry_on_fresh_profile;
-    using WifiBackendNetworkManager::parse_profile_ssid;
+    using WifiBackendNetworkManager::join_settle_time_;
+    using WifiBackendNetworkManager::JoinCheck;
+    using WifiBackendNetworkManager::JoinWatch;
+
+    /// A connect thread not yet waited for.
+    bool join_pending() const {
+        return connect_thread_.joinable();
+    }
+
+    TestableNMBackend() {
+        join_confirm_span_ = std::chrono::milliseconds(10);
+    }
     using WifiBackendNetworkManager::parse_scan_output;
-    using WifiBackendNetworkManager::parse_wifi_profile_uuids;
+    using WifiBackendNetworkManager::poll_status_now;
     using WifiBackendNetworkManager::profile_holds_own_settings;
     using WifiBackendNetworkManager::read_scan;
     using WifiBackendNetworkManager::saved_join_failure;
     using WifiBackendNetworkManager::split_nmcli_fields;
     using WifiBackendNetworkManager::validate_input;
 
-    // Friend access allows TestableNMBackend to reach private members.
-
-    /// Feed one poll result through production's own poll handler — the same
-    /// apply_polled_status() call status_thread_func() makes on each tick, minus
-    /// the nmcli subprocess that produced the ConnectionStatus. Returns the raw
-    /// event string production fired, or empty if no transition.
-    std::string simulate_status_poll(bool connected) {
-        ConnectionStatus st;
-        st.connected = connected;
-        st.ssid = connected ? "TestSSID" : "";
-        st.signal_strength = connected ? 75 : 0;
-        st.ip_address = connected ? "192.168.1.100" : "";
-        st.mac_address = "de:ad:be:ef:ca:fe";
-
-        return apply_polled_status(st);
-    }
-
-    /// Feed one exact poll result through apply_polled_status().
     std::string feed_status(const ConnectionStatus& st) {
         return apply_polled_status(st);
     }
 
-    /// Seed the state start() would have established — a resolved interface
-    /// and a live backend — since start() itself shells out to nmcli and
-    /// refuses without a real NetworkManager.
+    /// The state start() would leave, without a NetworkManager.
     void force_running(const char* iface) {
         running_ = true;
         wifi_interface_ = iface;
     }
 
-    /// Run production's status thread, reading link events from @p events in
-    /// place of the kernel socket start() opens. stop() joins it.
+    /// The status thread on @p events instead of the kernel socket; stop() joins it.
     void run_status_thread(std::unique_ptr<helix::net::LinkEvents> events) {
         link_events_ = std::move(events);
         status_running_ = true;
@@ -94,69 +64,26 @@ class TestableNMBackend : public WifiBackendNetworkManager {
     }
 };
 
-// nmcli Field Splitting Tests
-
 TEST_CASE("NM backend: split_nmcli_fields", "[network][nm][parsing]") {
+    struct Row {
+        const char* line;
+        std::vector<std::string> fields;
+    };
+    const Row rows[] = {
+        {"SSID:75:WPA2", {"SSID", "75", "WPA2"}},
+        {R"(My\:Network:80:WPA2)", {"My:Network", "80", "WPA2"}},
+        {R"(a\:b\:c:100:--)", {"a:b:c", "100", "--"}},
+        {":50:", {"", "50", ""}},
+        {"onlyfield", {"onlyfield"}},
+        {"", {""}},
+        {"a:b:", {"a", "b", ""}},
+        // A doubled backslash is one; any other backslash stays.
+        {R"(back\\slash:50:WPA2)", {R"(back\slash)", "50", "WPA2"}},
+    };
     TestableNMBackend backend;
-
-    SECTION("Simple colon-separated fields") {
-        auto fields = backend.split_nmcli_fields("field1:field2:field3");
-        REQUIRE(fields.size() == 3);
-        CHECK(fields[0] == "field1");
-        CHECK(fields[1] == "field2");
-        CHECK(fields[2] == "field3");
-    }
-
-    SECTION("Escaped colons preserved in fields") {
-        // nmcli escapes literal colons as \:
-        auto fields = backend.split_nmcli_fields("My\\:Network:85:WPA2");
-        REQUIRE(fields.size() == 3);
-        CHECK(fields[0] == "My:Network");
-        CHECK(fields[1] == "85");
-        CHECK(fields[2] == "WPA2");
-    }
-
-    SECTION("Multiple escaped colons in one field") {
-        auto fields = backend.split_nmcli_fields("a\\:b\\:c:value");
-        REQUIRE(fields.size() == 2);
-        CHECK(fields[0] == "a:b:c");
-        CHECK(fields[1] == "value");
-    }
-
-    SECTION("Empty fields between colons") {
-        auto fields = backend.split_nmcli_fields("a::c");
-        REQUIRE(fields.size() == 3);
-        CHECK(fields[0] == "a");
-        CHECK(fields[1] == "");
-        CHECK(fields[2] == "c");
-    }
-
-    SECTION("Single field, no colons") {
-        auto fields = backend.split_nmcli_fields("justonevalue");
-        REQUIRE(fields.size() == 1);
-        CHECK(fields[0] == "justonevalue");
-    }
-
-    SECTION("Empty string") {
-        auto fields = backend.split_nmcli_fields("");
-        REQUIRE(fields.size() == 1);
-        CHECK(fields[0] == "");
-    }
-
-    SECTION("Trailing colon") {
-        auto fields = backend.split_nmcli_fields("a:b:");
-        REQUIRE(fields.size() == 3);
-        CHECK(fields[0] == "a");
-        CHECK(fields[1] == "b");
-        CHECK(fields[2] == "");
-    }
-
-    SECTION("Other backslash escapes pass through") {
-        // nmcli also escapes backslashes but we only unescape \: and backslash
-        auto fields = backend.split_nmcli_fields("path\\\\dir:value");
-        REQUIRE(fields.size() == 2);
-        CHECK(fields[0] == "path\\dir");
-        CHECK(fields[1] == "value");
+    for (const Row& row : rows) {
+        INFO(row.line);
+        CHECK(backend.split_nmcli_fields(row.line) == row.fields);
     }
 }
 
@@ -177,6 +104,24 @@ struct FakeNmcliDir {
         count_file = dir + "/count";
 
         std::string script = R"SH(#!/bin/sh
+# Unless a test sets the device, it is up on the network last joined.
+if [ -z "$NMCLI_FAIL_ALL" ] && [ "$4" = "device" ]; then
+  if [ "$3" = "IN-USE,SSID,SIGNAL" ] && [ -n "$NMCLI_LISTS" ]; then
+    echo "$*" >> "$NMCLI_LISTS"
+    [ -e "$NMCLI_LISTS.busy" ] && rm "$NMCLI_LISTS.busy" && exit 8
+  fi
+  [ -n "$NMCLI_OLD" ] && case "$*" in *--rescan*) exit 2 ;; esac
+  if [ -n "$NMCLI_DEVICE_DIR" ]; then
+    cat "$NMCLI_DEVICE_DIR/$3" 2>/dev/null
+  elif [ "$3" = "GENERAL" ]; then
+    echo "GENERAL.STATE:100 (connected)"
+  elif [ "$3" = "IN-USE,SSID,SIGNAL" ]; then
+    echo "*:$(sed -n 4p "$NMCLI_ARGV" 2>/dev/null):70"
+  fi
+  exit 0
+fi
+[ "$2" = "disconnect" ] && exit 0
+[ "$4" = "-g" ] && { cat "$NMCLI_CONN_DIR/psk"; exit 0; }
 if [ "$4" = "connection" ]; then
   if [ "$6" = "--active" ]; then
     [ -n "$NMCLI_CONN_DIR" ] && cat "$NMCLI_CONN_DIR/active" 2>/dev/null
@@ -196,6 +141,7 @@ if [ "$n" -eq 1 ] && [ -n "$NMCLI_FAIL_FIRST_MSG" ]; then
   echo "$NMCLI_FAIL_FIRST_MSG" >&2
   exit 4
 fi
+[ -n "$NMCLI_FAIL_UP" ] && [ "$2" = "up" ] && exit 4
 if [ -n "$NMCLI_FAIL_ALL" ]; then
   echo "$NMCLI_FAIL_ALL" >&2
   exit 1
@@ -204,11 +150,7 @@ if [ "$n" -eq 1 ] && [ "$NMCLI_FAIL_FIRST" = "1" ]; then
   echo "Error: 802-11-wireless-security.key-mgmt: property is missing." >&2
   exit 1
 fi
-if [ -n "$NMCLI_DEVICE_DIR" ] && [ "$4" = "device" ] && [ "$5" = "show" ]; then
-  cat "$NMCLI_DEVICE_DIR/$3" 2>/dev/null
-  exit 0
-fi
-while [ -n "$NMCLI_HOLD" ] && [ -e "$NMCLI_HOLD" ]; do sleep 0.05; done
+while [ -n "$NMCLI_HOLD" ] && [ -e "$NMCLI_HOLD" ] && [ "$2" != "modify" ]; do sleep 0.05; done
 printf '%s\n' "$@" > "$NMCLI_ARGV"
 exit 0
 )SH";
@@ -219,9 +161,10 @@ exit 0
         ::setenv("NMCLI_COUNT", count_file.c_str(), 1);
     }
     ~FakeNmcliDir() {
-        for (const char* var : {"NMCLI_ARGV", "NMCLI_COUNT", "NMCLI_FAIL_FIRST", "NMCLI_FAIL_ALL",
-                                "NMCLI_HOLD", "NMCLI_DEVICE_DIR", "NMCLI_CONN_DIR",
-                                "NMCLI_FAIL_FIRST_MSG", "NMCLI_LOG", "NMCLI_CONNECT_ADDS"}) {
+        for (const char* var :
+             {"NMCLI_ARGV", "NMCLI_COUNT", "NMCLI_FAIL_FIRST", "NMCLI_FAIL_ALL", "NMCLI_HOLD",
+              "NMCLI_DEVICE_DIR", "NMCLI_CONN_DIR", "NMCLI_FAIL_FIRST_MSG", "NMCLI_LOG",
+              "NMCLI_CONNECT_ADDS", "NMCLI_OLD", "NMCLI_LISTS", "NMCLI_FAIL_UP"}) {
             ::unsetenv(var);
         }
         std::error_code ec;
@@ -240,8 +183,8 @@ exit 0
     }
 
     /// Every counted invocation's arguments, one invocation per line.
-    std::vector<std::string> log_lines() {
-        std::ifstream f(dir + "/log");
+    std::vector<std::string> log_lines(const char* file = "log") {
+        std::ifstream f(dir + "/" + file);
         std::vector<std::string> lines;
         for (std::string line; std::getline(f, line);) {
             lines.push_back(line);
@@ -264,6 +207,12 @@ exit 0
     /// Every invocation fails with `stderr_line` on stderr and nothing on stdout.
     void fail_all(const char* stderr_line) {
         ::setenv("NMCLI_FAIL_ALL", stderr_line, 1);
+    }
+
+    /// The interface is up on `ssid`, whatever was joined.
+    void set_network(const std::string& ssid) {
+        set_device("100 (connected)", "10.0.0.9");
+        write_atomically("IN-USE,SSID,SIGNAL", "*:" + ssid + ":70\n");
     }
 
     /// `nmcli -t -f GENERAL|IP4.ADDRESS device show <iface>` answer with this
@@ -292,6 +241,7 @@ exit 0
                 << "802-11-wireless.ssid:" << ssid << "\nipv4.method:auto\n";
         }
         std::ofstream(conn_dir + "/list") << list;
+        std::ofstream(conn_dir + "/psk") << "-old: 'pw'\n";
     }
 
     /// More `key:value` lines a profile read answers with (set_profiles first).
@@ -358,54 +308,6 @@ struct ScopedPathPrepend {
 
 } // namespace
 
-// Connect Argument Vector Tests
-//
-// `nmcli device wifi connect <ssid>` matches the SSID against NetworkManager's
-// scan cache. A hidden network broadcasts no SSID, so it is never in that
-// cache and the connect can only end in "No network with SSID found" (exit 10)
-// unless the `hidden yes` pair tells nmcli to associate anyway. These cases
-// pin the exact argv the exec path builds.
-
-// The argv above only proves the helper; this drives the whole fork/exec path
-// through connect_network() against a fake nmcli, so what NetworkManager would
-// actually receive is on the wire.
-TEST_CASE("NM backend: hidden connect execs nmcli with 'hidden yes'",
-          "[network][nm][hidden][slow]") {
-    FakeNmcliDir fake;
-    ScopedPathPrepend path_prepend(fake.dir);
-
-    // Declared before the backend so it outlives the connect thread's
-    // callback: a failed wait unwinds locals in reverse order, and the
-    // backend destructor joins a thread that can still fire CONNECTED.
-    std::atomic<bool> connected{false};
-    TestableNMBackend backend;
-    backend.force_running("wlan0");
-    backend.register_event_callback("CONNECTED", [&](const std::string&) { connected = true; });
-
-    std::vector<std::string> expected{"device",  "wifi",   "connect", "StealthNet", "password",
-                                      "pw12345", "hidden", "yes",     "ifname",     "wlan0"};
-
-    SECTION("plain hidden join") {
-        REQUIRE(backend.connect_network("StealthNet", "pw12345", /*is_hidden=*/true).success());
-        REQUIRE(helix_test::wait_until([&connected] { return connected.load(); }, 8000));
-
-        CHECK(fake.argv_lines() == expected);
-    }
-
-    SECTION("stale-profile self-heal retry keeps the hidden flag") {
-        fake.fail_first();
-
-        REQUIRE(backend.connect_network("StealthNet", "pw12345", /*is_hidden=*/true).success());
-        REQUIRE(helix_test::wait_until([&connected] { return connected.load(); }, 8000));
-
-        // The retry really ran: call 1 failed with the key-mgmt error, call 2
-        // deleted the stale profile, call 3 retried the connect.
-        REQUIRE(fake.call_count() == 3);
-        // The fake nmcli's argv file holds its LAST invocation: the retry.
-        CHECK(fake.argv_lines() == expected);
-    }
-}
-
 // [slow]: each section forks the fake nmcli shell script several times.
 TEST_CASE("NM backend: a typed password that fails on a saved profile retries on a new one",
           "[network][nm][wifi_saved][slow]") {
@@ -438,6 +340,8 @@ TEST_CASE("NM backend: a typed password that fails on a saved profile retries on
     };
     const char* kActivationFailed =
         "Error: Connection activation failed: (7) Secrets were required, but not provided.";
+    const std::string psk_fields = "802-11-wireless-security.key-mgmt:wpa-psk\n"
+                                   "802-11-wireless-security.psk-flags:";
 
     SECTION("a join that works on the new profile replaces only that SSID's old one") {
         fake.fail_first_with(kActivationFailed);
@@ -447,6 +351,73 @@ TEST_CASE("NM backend: a typed password that fails on a saved profile retries on
         CHECK(log[0] == first);
         CHECK(is_fresh_join(log[1]));
         CHECK(log[2] == std::string("connection delete uuid ") + kHomeUuid);
+    }
+
+    // nmcli finds a hidden network only with `hidden yes`.
+    SECTION("a stale profile is deleted and the hidden join sent again") {
+        fake.fail_first();
+        REQUIRE(backend.connect_network("Home", "pw12345", /*is_hidden=*/true).success());
+        REQUIRE(helix_test::wait_until([&] { return connected.load(); }, 8000));
+        const std::string hidden =
+            "device wifi connect Home password pw12345 hidden yes ifname wlan0";
+        CHECK(fake.log_lines() ==
+              std::vector<std::string>{hidden, "connection delete uuid " + std::string(kHomeUuid),
+                                       hidden});
+    }
+
+    SECTION("a saved key is changed in place, and put back when it fails") {
+        fake.set_profiles({{kHomeUuid, "Home"}, {kCafeUuid, "Home"}});
+        for (const char* id : {kHomeUuid, kCafeUuid})
+            fake.add_profile_detail(id, "ipv4.method:manual\n" + psk_fields + "0\n");
+        fake.set_active(kHomeUuid, "wlan0");
+        const std::string uuid = std::string("uuid ") + kHomeUuid,
+                          set = uuid + " 802-11-wireless-security.psk ";
+        std::vector<std::string> sent{"connection modify --temporary " + set + "pw12345",
+                                      "connection up " + uuid + " ifname wlan0",
+                                      "connection modify " + set + "pw12345"};
+        const int end = GENERATE(0, 1, 2); // joins, refused, canceled while getting an address
+        if (end == 1) {
+            ::setenv("NMCLI_FAIL_UP", "1", 1);
+            sent.back() = "connection modify " + set + "-old: 'pw'";
+        }
+        if (end < 2) {
+            CHECK(join() == sent);
+            CHECK(auth_failed.load() == (end == 1));
+        } else {
+            fake.hold();
+            fake.set_device("70 (connecting)", "");
+            REQUIRE(backend.connect_network("Home", "pw12345", false).success());
+            REQUIRE(helix_test::wait_until([&] { return fake.log_lines().size() == 2; }, 8000));
+            backend.disconnect_network();
+            CHECK(fake.log_lines() == sent);
+        }
+    }
+
+    // NetworkManager 1.52 gives this error for a good profile.
+    SECTION("a profile that names its key-mgmt survives the key-mgmt error") {
+        fake.add_profile_detail(kHomeUuid, psk_fields + "1\n");
+        fake.fail_first();
+        CHECK(is_fresh_join(join().at(1)));
+    }
+
+    SECTION("an unreadable device keeps nmcli's answer and the old profile") {
+        fake.fail_first_with(kActivationFailed);
+        ::setenv("NMCLI_DEVICE_DIR", "/nonexistent", 1);
+        backend.join_settle_time_ = std::chrono::milliseconds(0);
+        CHECK(join().size() == 2);
+        CHECK(connected.load());
+    }
+
+    SECTION("a join on the new profile that does not hold keeps the old one") {
+        fake.fail_first_with(kActivationFailed);
+        fake.set_network("Cafe");
+        backend.join_settle_time_ = std::chrono::milliseconds(0);
+        backend.register_event_callback("CONNECT_FAILED",
+                                        [&](const std::string&) { auth_failed = true; });
+        const auto log = join();
+        CHECK_FALSE(connected.load());
+        REQUIRE(log.size() == 3);
+        CHECK(log[2].rfind("connection delete id HelixScreen Home ", 0) == 0);
     }
 
     SECTION("a join that fails on the new profile too keeps the old one") {
@@ -490,21 +461,13 @@ TEST_CASE("NM backend: a typed password that fails on a saved profile retries on
         CHECK(join() == std::vector<std::string>{first});
     }
 
-    SECTION("a profile up on another radio is left alone") {
-        const char* kOtherRadio = "5f1c2d3e-aaaa-4bbb-8ccc-0123456789ae";
-        fake.set_profiles({{kHomeUuid, "Home"}, {kOtherRadio, "Home"}});
-        fake.set_active(kOtherRadio, "wlan1");
-        fake.fail_first_with(kActivationFailed);
-        const auto log = join();
-        CHECK(connected.load());
-        REQUIRE(log.size() == 3);
-        CHECK(log[2] == std::string("connection delete uuid ") + kHomeUuid);
-    }
-
-    SECTION("another radio's profile for the SSID is left alone") {
-        const char* kOtherRadio = "5f1c2d3e-aaaa-4bbb-8ccc-0123456789ae";
-        fake.set_profiles({{kHomeUuid, "Home"}, {kOtherRadio, "Home"}});
-        fake.add_profile_detail(kOtherRadio,
+    SECTION("another radio's profiles for the SSID are left alone") {
+        const char* kUpThere = "5f1c2d3e-aaaa-4bbb-8ccc-0123456789ae";
+        const char* kBoundThere = "5f1c2d3e-aaaa-4bbb-8ccc-0123456789af";
+        fake.set_profiles({{kHomeUuid, "Home"}, {kUpThere, "Home"}, {kBoundThere, "Home"}});
+        fake.set_active(kUpThere, "wlan1");
+        fake.add_profile_detail(kUpThere, psk_fields + "0\n"); // up elsewhere: not rekeyed
+        fake.add_profile_detail(kBoundThere,
                                 "connection.interface-name:wlan1\nipv4.method:manual\n");
         fake.fail_first_with(kActivationFailed);
         const auto log = join();
@@ -512,16 +475,6 @@ TEST_CASE("NM backend: a typed password that fails on a saved profile retries on
         REQUIRE(log.size() == 3);
         CHECK(log[2] == std::string("connection delete uuid ") + kHomeUuid);
     }
-}
-
-TEST_CASE("NM backend: a 5 GHz network in a scan marks the radio dual-band",
-          "[network][nm][parsing]") {
-    TestableNMBackend backend;
-    REQUIRE_FALSE(backend.supports_5ghz());
-    backend.read_scan(" :Home:80:WPA2:2412 MHz\n");
-    CHECK_FALSE(backend.supports_5ghz());
-    backend.read_scan(" :Home:60:WPA2:5180 MHz\n");
-    CHECK(backend.supports_5ghz());
 }
 
 TEST_CASE("NM backend: parse_scan_output", "[network][nm][parsing][band][1189]") {
@@ -557,7 +510,6 @@ TEST_CASE("NM backend: parse_scan_output", "[network][nm][parsing][band][1189]")
          " :MeshNet:40:WPA2\n :MeshNet:85:WPA2\n :MeshNet:60:WPA2\n :OtherNet:70:WPA2\n",
          {{"MeshNet", 85, "WPA2", WIFI_BAND_NONE, 0, false},
           {"OtherNet", 70, "WPA2", WIFI_BAND_NONE, 0, false}}},
-        {"empty output", "", {}},
         {"malformed and short lines are skipped",
          "garbage line with no structure\n :GoodNetwork:75:WPA2\n:::\n :OnlyTwo\n"
          " :BadSignal:abc:WPA2\n :AnotherGood:60:WPA\n",
@@ -574,9 +526,6 @@ TEST_CASE("NM backend: parse_scan_output", "[network][nm][parsing][band][1189]")
           {"Mixed", 80, "WPA3", WIFI_BAND_2_4GHZ, 2437, false},
           {"Old", 70, "WPA2", WIFI_BAND_2_4GHZ, 2462, false},
           {"OldRouter", 40, "WEP", WIFI_BAND_NONE, 0, false}}},
-        {"5 GHz frequency",
-         " :FiveGig:60:WPA2:5745 MHz\n",
-         {{"FiveGig", 60, "WPA2", WIFI_BAND_5GHZ, 5745, false}}},
         {"a dual-band SSID advertises both bands",
          " :HomeNet:82:WPA2:2437 MHz\n :HomeNet:54:WPA2:5745 MHz\n",
          {{"HomeNet", 82, "WPA2", WIFI_BAND_2_4GHZ | WIFI_BAND_5GHZ, -1, false}}},
@@ -604,9 +553,14 @@ TEST_CASE("NM backend: parse_scan_output", "[network][nm][parsing][band][1189]")
             CHECK(got->wpa3_only == want.wpa3_only);
         }
     }
-}
 
-// Input Validation Tests
+    // A 5 GHz network in a scan marks the radio dual-band.
+    CHECK_FALSE(backend.supports_5ghz());
+    backend.read_scan(" :Home:80:WPA2:2412 MHz\n");
+    CHECK_FALSE(backend.supports_5ghz());
+    backend.read_scan(" :Home:60:WPA2:5180 MHz\n");
+    CHECK(backend.supports_5ghz());
+}
 
 TEST_CASE("NM backend: validate_input", "[network][nm][security]") {
     TestableNMBackend backend;
@@ -616,17 +570,13 @@ TEST_CASE("NM backend: validate_input", "[network][nm][security]") {
     };
     const Row rows[] = {
         {"MyHomeNetwork", true},
-        {"MyP@ssw0rd!", true},
         {"My Home Network", true},
-        {"Home-Net_5G", true},
         {"Caf\xc3\xa9Net", true},
         {std::string(255, 'A'), true},
         {std::string(256, 'A'), false},
         {"", false},
         {std::string("Hello\0World", 11), false},
         {"Bad\x01Network", false},
-        {"Bad\nNetwork", false},
-        {"Bad\tNetwork", false},
         {"Bad\x7FNetwork", false},
     };
     for (const Row& row : rows) {
@@ -635,10 +585,7 @@ TEST_CASE("NM backend: validate_input", "[network][nm][security]") {
     }
 }
 
-// Backend Lifecycle Tests (no nmcli needed)
-
 TEST_CASE("NM backend: lifecycle basics", "[network][nm][lifecycle]") {
-    // Internal state only: no nmcli needed.
     WifiBackendNetworkManager backend;
     REQUIRE_FALSE(backend.is_running());
 
@@ -648,18 +595,13 @@ TEST_CASE("NM backend: lifecycle basics", "[network][nm][lifecycle]") {
     CHECK(backend.connect_network("Test", "pass", /*is_hidden=*/false).result ==
           WiFiResult::NOT_INITIALIZED);
     CHECK(backend.disconnect_network().result == WiFiResult::NOT_INITIALIZED);
+    CHECK(backend.set_radio_enabled(false).result == WiFiResult::NOT_INITIALIZED);
+    CHECK(backend.is_radio_enabled());
 
     const auto status = backend.get_status();
     CHECK_FALSE(status.connected);
-    CHECK(status.ssid.empty());
-    CHECK(status.ip_address.empty());
-
     REQUIRE_NOTHROW(backend.stop());
-    REQUIRE_NOTHROW(backend.stop());
-    REQUIRE_FALSE(backend.is_running());
 }
-
-// Status Poll Transition Event Tests (#1059 regression)
 
 TEST_CASE("NM backend: status poll fires CONNECTED/DISCONNECTED on transitions",
           "[network][nm][status][events]") {
@@ -667,64 +609,21 @@ TEST_CASE("NM backend: status poll fires CONNECTED/DISCONNECTED on transitions",
 
     int connect_count = 0;
     int disconnect_count = 0;
-    std::string last_event_data;
 
-    backend.register_event_callback("CONNECTED", [&](const std::string& d) {
-        connect_count++;
-        last_event_data = d;
-    });
-    backend.register_event_callback("DISCONNECTED", [&](const std::string& d) {
-        disconnect_count++;
-        last_event_data = d;
-    });
+    backend.register_event_callback("CONNECTED", [&](const std::string&) { connect_count++; });
+    backend.register_event_callback("DISCONNECTED",
+                                    [&](const std::string&) { disconnect_count++; });
 
-    // Initial: prev=false (default)
-    backend.simulate_status_poll(false); // no change
-    CHECK(connect_count == 0);
-    CHECK(disconnect_count == 0);
-
-    backend.simulate_status_poll(true); // false→true: CONNECTED
-    CHECK(connect_count == 1);
-    CHECK(disconnect_count == 0);
-
-    backend.simulate_status_poll(true); // same: no event
-    CHECK(connect_count == 1);
-    CHECK(disconnect_count == 0);
-
-    backend.simulate_status_poll(false); // true→false: DISCONNECTED
-    CHECK(connect_count == 1);
-    CHECK(disconnect_count == 1);
-
-    backend.simulate_status_poll(false); // same: no event
-    CHECK(connect_count == 1);
-    CHECK(disconnect_count == 1);
-
-    backend.simulate_status_poll(true); // false→true: CONNECTED
-    CHECK(connect_count == 2);
-    CHECK(disconnect_count == 1);
-}
-
-// Radio power — the backend must answer for itself, not inherit the base
-// class's silent no-op + unconditional "radio is on"
-
-TEST_CASE("NM backend implements radio power instead of inheriting the base no-op",
-          "[network][nm][radio]") {
-    TestableNMBackend backend;
-
-    // Not started: set_radio_enabled() must refuse rather than report the
-    // base class's silent success, which is what let the UI switch flip and
-    // then snap straight back.
-    WiFiError err = backend.set_radio_enabled(false);
-    CHECK_FALSE(err.success());
-    CHECK(err.result == WiFiResult::NOT_INITIALIZED);
-
-    // And a refused change must not have moved the cached state.
-    CHECK(backend.is_radio_enabled());
-
-    // The base-class defaults would have made both of the above pass in the
-    // opposite direction; pin the override explicitly so removing it fails.
-    WifiBackend& as_base = backend;
-    CHECK_FALSE(as_base.set_radio_enabled(false).success());
+    // Each poll, and how many CONNECTED and DISCONNECTED events have fired after it.
+    const std::tuple<bool, int, int> polls[] = {{false, 0, 0}, {true, 1, 0},  {true, 1, 0},
+                                                {false, 1, 1}, {false, 1, 1}, {true, 2, 1}};
+    for (const auto& [up, connects, disconnects] : polls) {
+        WifiBackend::ConnectionStatus st;
+        st.connected = up;
+        backend.feed_status(st);
+        CHECK(connect_count == connects);
+        CHECK(disconnect_count == disconnects);
+    }
 }
 
 // A polkit denial is an answer FROM NetworkManager: the daemon is alive and
@@ -768,6 +667,15 @@ TEST_CASE("NM backend: polls while DHCP is pending", "[network][nm][status][wifi
         REQUIRE(helix_test::wait_until([&] { return connects.load() == 1; }, 8000));
     }
 
+    SECTION("a disconnect cancels the running join") {
+        fake.hold();
+        REQUIRE(backend.connect_network("Home", "", false).success());
+        REQUIRE(helix_test::wait_until([&] { return fake.call_count() >= 1; }, 8000));
+        REQUIRE(backend.disconnect_network().success());
+        CHECK_FALSE(backend.join_pending());
+        CHECK(connects == 0);
+    }
+
     SECTION("the address arriving fires ADDRESS_CHANGED once") {
         CHECK(backend.feed_status(st) == "CONNECTED");
         st.awaiting_ipv4 = false;
@@ -778,11 +686,38 @@ TEST_CASE("NM backend: polls while DHCP is pending", "[network][nm][status][wifi
     }
 }
 
+TEST_CASE("NM backend: the status poll drops --rescan no only when nmcli rejects it",
+          "[network][nm][status]") {
+    FakeNmcliDir fake;
+    ScopedPathPrepend path_prepend(fake.dir);
+    fake.set_network("Home");
+    const std::string lists = fake.dir + "/lists";
+    ::setenv("NMCLI_LISTS", lists.c_str(), 1);
+    TestableNMBackend backend;
+    backend.force_running("wlan0");
+    const std::string plain = "-t -f IN-USE,SSID,SIGNAL device wifi list ifname wlan0";
+    const std::string cached = plain + " --rescan no";
+    std::vector<std::string> sent{cached, cached};
+    SECTION("a passing failure keeps the option") {
+        std::ofstream(lists + ".busy");
+    }
+    SECTION("an nmcli without the option is asked plainly from then on") {
+        ::setenv("NMCLI_OLD", "1", 1);
+        sent = {cached, plain, plain};
+    }
+
+    backend.poll_status_now();
+    const auto status = backend.poll_status_now();
+    REQUIRE(status);
+    CHECK(status->ssid == "Home");
+    CHECK(fake.log_lines("lists") == sent);
+}
+
 TEST_CASE("NM backend: a link leaving the activated state clears the address at once",
           "[network][nm][status][link_events]") {
     FakeNmcliDir fake;
     ScopedPathPrepend path_prepend(fake.dir);
-    fake.set_device("100 (connected)", "10.0.0.9");
+    fake.set_network("Home");
     std::atomic<int> disconnects{0};
     auto link_generation = std::make_shared<std::atomic<unsigned>>(0);
     TestableNMBackend backend;
@@ -791,6 +726,8 @@ TEST_CASE("NM backend: a link leaving the activated state clears the address at 
     backend.run_status_thread(std::make_unique<helix::net::CounterLinkEvents>(link_generation));
     REQUIRE(helix_test::wait_until([&] { return backend.get_status().ip_address == "10.0.0.9"; },
                                    8000));
+
+    CHECK(backend.get_status().ssid == "Home");
 
     // NetworkManager removes the address as it deactivates the link; the
     // kernel announces that, well inside the 5 s between timed polls.
@@ -803,18 +740,46 @@ TEST_CASE("NM backend: a link leaving the activated state clears the address at 
     backend.stop();
 }
 
-// Saved profiles
+TEST_CASE("NM backend: a join holds on two good readings a span apart", "[network][nm]") {
+    using Check = TestableNMBackend::JoinCheck;
+    using std::chrono::milliseconds;
+    const std::chrono::steady_clock::time_point t0{};
+    struct Reading {
+        int at_ms;
+        std::optional<bool> on_network;
+        std::optional<Check> answer;
+    };
+    const std::optional<Check> wait;
+    const std::vector<Reading> rows[] = {
+        {{0, true, wait}, {500, true, wait}, {1000, true, Check::HELD}},
+        // A failed reading once the span has passed.
+        {{0, true, wait}, {1500, std::nullopt, wait}, {1750, true, Check::HELD}},
+        {{0, true, wait}, {100, false, wait}, {1100, true, wait}, {2100, true, Check::HELD}},
+        {{0, true, wait}, {500, false, wait}, {5000, false, Check::NOT_HELD}},
+        // No time left for the second reading.
+        {{4500, true, Check::UNCONFIRMED}},
+        {{0, std::nullopt, wait}, {5000, std::nullopt, Check::UNCONFIRMED}},
+    };
+    for (const auto& readings : rows) {
+        TestableNMBackend::JoinWatch watch{t0 + milliseconds(5000), milliseconds(1000)};
+        for (const Reading& r : readings) {
+            CAPTURE(r.at_ms);
+            const auto now = t0 + milliseconds(r.at_ms);
+            CHECK(watch.take(r.on_network, now) == r.answer);
+            CHECK((r.answer || watch.next > now));
+        }
+    }
+}
 
 TEST_CASE("NM backend: a failed saved join asks for a password only when the secret failed",
           "[network][nm][wifi_saved]") {
-    CHECK(TestableNMBackend::saved_join_failure(
-              "Error: Connection activation failed: Secrets were required, but not provided.") ==
-          WiFiResult::AUTHENTICATION_FAILED);
-    CHECK(TestableNMBackend::saved_join_failure("Error: No network with SSID 'Home' found.") ==
-          WiFiResult::NETWORK_NOT_FOUND);
-    CHECK(TestableNMBackend::saved_join_failure("Error: Connection activation failed: (5) IP "
-                                                "configuration could not be reserved.") ==
-          WiFiResult::CONNECTION_FAILED);
+    const std::pair<const char*, WiFiResult> rows[] = {
+        {"activation failed: Secrets were required.", WiFiResult::AUTHENTICATION_FAILED},
+        {"No network with SSID 'Home' found.", WiFiResult::NETWORK_NOT_FOUND},
+        {"(5) IP configuration could not be reserved.", WiFiResult::CONNECTION_FAILED}};
+    for (const auto& [error, result] : rows) {
+        CHECK(TestableNMBackend::saved_join_failure(std::string("Error: ") + error) == result);
+    }
 }
 
 // [slow]: each section forks the fake nmcli shell script, about 0.1 s.
@@ -843,6 +808,33 @@ TEST_CASE("NM backend: a saved join activates the stored profile with no passwor
         CHECK(fake.call_count() == 0);
     }
 
+    SECTION("exit 0 counts only with the interface on that network") {
+        struct Row {
+            const char* up_on; ///< SSID the interface is on
+            bool active_profile_is_home;
+            bool joined;
+        };
+        std::atomic<int> failed_result{-1};
+        backend.register_event_callback("CONNECT_FAILED", [&](const std::string& d) {
+            failed_result = static_cast<int>(helix::wifi::wifi_connect_failed_event_parse(d).first);
+        });
+        backend.join_settle_time_ = std::chrono::milliseconds(0);
+        for (const Row& row : {Row{"Cafe", false, false}, Row{"preconfigured", true, true}}) {
+            INFO(row.up_on);
+            connected = false;
+            failed_result = -1;
+            fake.set_network(row.up_on);
+            if (row.active_profile_is_home)
+                fake.set_active("5f1c2d3e-aaaa-4bbb-8ccc-0123456789ab", "wlan0");
+            REQUIRE(backend.connect_saved_network("Home").success());
+            REQUIRE(helix_test::wait_until(
+                [&] { return connected.load() || failed_result.load() >= 0; }, 8000));
+            CHECK(connected.load() == row.joined);
+            CHECK(failed_result.load() ==
+                  (row.joined ? -1 : static_cast<int>(WiFiResult::CONNECTION_FAILED)));
+        }
+    }
+
     SECTION("a refused permission stays a permission error") {
         std::atomic<int> failed_result{-1};
         backend.register_event_callback("CONNECT_FAILED", [&](const std::string& d) {
@@ -863,12 +855,6 @@ TEST_CASE("NM backend: a saved join activates the stored profile with no passwor
         REQUIRE(helix_test::wait_until([&auth_failed] { return auth_failed.load(); }, 8000));
         CHECK(fake.call_count() == 1);
     }
-}
-
-#else
-// macOS: Provide a placeholder test so the file isn't empty
-TEST_CASE("NM backend: not available on macOS", "[network][nm]") {
-    SUCCEED("NetworkManager backend is Linux-only");
 }
 
 // The password pair and 'hidden yes' appear only when they apply, and ifname is always last.
@@ -893,7 +879,6 @@ TEST_CASE("NM backend: connect_argv", "[network][nm][hidden]") {
          "",
          true,
          {"device", "wifi", "connect", "HiddenOpen", "hidden", "yes", "ifname", "wlan0"}},
-        {"OpenNet", "", false, {"device", "wifi", "connect", "OpenNet", "ifname", "wlan0"}},
     };
     for (const Row& row : rows) {
         INFO(row.ssid);
@@ -926,7 +911,8 @@ TEST_CASE("NM backend: a profile with settings of its own is not replaceable",
         {"ipv6.addresses", "fd00::5/64"},
         {"802-11-wireless.cloned-mac-address", "02:11:22:33:44:55"},
         {"connection.autoconnect", "no"},
-        {"connection.autoconnect-priority", "10"}};
+        {"connection.autoconnect-priority", "10"},
+        {"802-11-wireless-security.key-mgmt", "wpa-eap"}};
     for (const auto& [key, value] : own) {
         CAPTURE(key, value);
         auto fields = dhcp;

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -118,6 +119,10 @@ struct MaterialInfo {
     /// `filament_max_volumetric_speed` for a shipped row, the user's value where
     /// the overlay sets one. 0 = unknown. helix::max_flow resolves the limit.
     float max_flow_mm3_s = 0.0f;
+
+    /// The extrusion multiplier of OrcaSlicer's generic profile (`filament_flow_ratio`).
+    /// 0 = unknown. helix::flow_ratio resolves the one a test print uses.
+    float flow_ratio = 0.0f;
 
     /**
      * @brief Recommended nozzle temperature: print_temp when one is known,
@@ -340,9 +345,19 @@ struct DryingPreset {
  * @return Vector of unique drying presets, one per hygroscopic compat group
  */
 inline std::vector<DryingPreset> get_drying_presets_by_group() {
-    std::vector<DryingPreset> presets;
+    // Built once per materials() table, which a reload replaces: AMS status
+    // frames ask several times each.
+    static std::mutex mutex;
+    static std::shared_ptr<const std::vector<MaterialInfo>> built_from;
+    static std::vector<DryingPreset> presets;
 
-    for (const auto& mat : *materials()) {
+    auto table = materials();
+    std::lock_guard<std::mutex> lock(mutex);
+    if (table == built_from) {
+        return presets;
+    }
+    presets.clear();
+    for (const auto& mat : *table) {
         if (mat.dry_temp_c == 0) {
             continue; // Skip non-hygroscopic materials
         }
@@ -363,7 +378,7 @@ inline std::vector<DryingPreset> get_drying_presets_by_group() {
             existing->time_min = std::max(existing->time_min, mat.dry_time_min);
         }
     }
-
+    built_from = std::move(table);
     return presets;
 }
 

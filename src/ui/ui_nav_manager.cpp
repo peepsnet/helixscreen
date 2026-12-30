@@ -38,6 +38,7 @@
 #include "system/crash_handler.h"
 #include "system/telemetry_manager.h"
 #include "theme_manager.h"
+#include "theme_paper.h"
 #include "xml_registration.h"
 
 #include <spdlog/spdlog.h>
@@ -217,6 +218,7 @@ void NavigationManager::clear_overlay_stack() {
     crash_handler::breadcrumb::note("indev_rst", "clear_stack", 0);
     spdlog::debug("[NavigationManager] indev_rst:clear_stack");
 
+    sweeping_ = true;
     // Hide all overlay panels immediately (no animation for connection loss)
     while (panel_stack_.size() > 1) {
         lv_obj_t* overlay = panel_stack_.back();
@@ -239,6 +241,8 @@ void NavigationManager::clear_overlay_stack() {
         panel_stack_.pop_back();
         spdlog::trace("[NavigationManager] Cleared overlay {} from stack", (void*)overlay);
     }
+
+    sweeping_ = false;
 
     // overlay_geometry_ and overlay_width_unmanaged_ are kept: they describe the
     // widget, not the stack, and a cached overlay comes back as it was. Its
@@ -1093,17 +1097,25 @@ const char* NavigationManager::top_overlay_fault_title() const {
     return view ? view->fault_title() : nullptr;
 }
 
-void NavigationManager::tell_views_fault_raised() {
+void NavigationManager::tell_views(void (IPanelLifecycle::*notice)()) {
     // A view may close itself from the call, which is queued: the stack holds still.
     if (IPanelLifecycle* panel = panels_.instance(static_cast<int>(active_panel_))) {
-        panel->on_fault_raised();
+        (panel->*notice)();
     }
     for (lv_obj_t* entry : panel_stack_) {
         const auto it = overlay_instances_.find(entry);
         if (it != overlay_instances_.end() && it->second) {
-            it->second->on_fault_raised();
+            (it->second->*notice)();
         }
     }
+}
+
+void NavigationManager::tell_views_fault_raised() {
+    tell_views(&IPanelLifecycle::on_fault_raised);
+}
+
+void NavigationManager::tell_views_dialog_opened() {
+    tell_views(&IPanelLifecycle::on_dialog_opened);
 }
 
 void NavigationManager::publish_top_overlay() const {
@@ -1601,6 +1613,9 @@ void NavigationManager::push_overlay(lv_obj_t* overlay_panel, bool hide_previous
             lv_obj_t* current_top = mgr.panel_stack_.back();
             lv_obj_set_hidden(current_top, true);
         }
+
+        // An overlay on the screen's own ground shows the same paper as the screen.
+        helix::theme_paper_attach_if_ground(overlay_panel);
 
         // Show overlay
         lv_obj_set_hidden(overlay_panel, false);
@@ -2175,6 +2190,12 @@ void tell_views_fault_raised() {
     }
 }
 
+void tell_views_dialog_opened() {
+    if (!NavigationManager::is_destroyed()) {
+        NavigationManager::instance().tell_views_dialog_opened();
+    }
+}
+
 lv_obj_t* app_layout() {
     return NavigationManager::is_destroyed() ? nullptr : NavigationManager::instance().app_layout();
 }
@@ -2196,6 +2217,10 @@ bool is_on_top(lv_obj_t* panel) {
 
 void request_heap_trim() {
     NavigationManager::instance().request_heap_trim();
+}
+
+bool is_sweeping() {
+    return NavigationManager::instance().is_sweeping();
 }
 
 bool is_in_stack(lv_obj_t* panel) {

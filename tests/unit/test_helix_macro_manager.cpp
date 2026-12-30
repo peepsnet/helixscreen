@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "../lvgl_test_fixture.h"
-#include "core/text_io.h"
 #include "core/update_queue.h"
 #include "macro_manager.h"
 #include "moonraker_api.h"
@@ -31,7 +30,8 @@ class MacroManagerTestFixture {
              "gcode_macro HELIX_BED_MESH_IF_NEEDED", "gcode_macro HELIX_UNLOAD_FILAMENT",
              "gcode_macro _HELIX_STATE", "gcode_macro _HELIX_PLAN",
              "gcode_macro HELIX_MATERIAL_OFFSET", "gcode_macro _HELIX_MATERIAL_PA",
-             "gcode_macro _HELIX_MATERIAL_PA_LANE", "bed_mesh"});
+             "gcode_macro _HELIX_MATERIAL_PA_LANE", "gcode_macro HELIX_BOX_DRY",
+             "gcode_macro HELIX_DEBUG_BUNDLE", "bed_mesh"});
         hardware_.parse_objects(objects);
     }
 
@@ -46,7 +46,7 @@ class MacroManagerTestFixture {
 TEST_CASE_METHOD(MacroManagerTestFixture,
                  "MacroManager - the status follows the macro names found on the printer",
                  "[config][status][content]") {
-    // The hidden pack of the current version, less the three macros that mark 2.3.0 to 2.5.0.
+    // The hidden pack of the current version, less the macros that mark 2.3.0 and later.
     const std::vector<const char*> base = {
         "_HELIX_STATE",       "_HELIX_READY",          "HELIX_START_PRINT",
         "HELIX_CLEAN_NOZZLE", "HELIX_UNLOAD_FILAMENT", "HELIX_BED_MESH_IF_NEEDED",
@@ -72,12 +72,12 @@ TEST_CASE_METHOD(MacroManagerTestFixture,
         {"2.3.0", with({"HELIX_MATERIAL_OFFSET"}), Status::OUTDATED},
         {"2.4.0, without the lane table", with({"HELIX_MATERIAL_OFFSET", "_HELIX_MATERIAL_PA"}),
          Status::OUTDATED},
-        {"current, hidden names",
+        {"2.5.0, without the box dryer",
          with({"HELIX_MATERIAL_OFFSET", "_HELIX_MATERIAL_PA", "_HELIX_MATERIAL_PA_LANE"}),
-         Status::INSTALLED},
-        {"current, with the forwarders",
-         with({"HELIX_MATERIAL_OFFSET", "_HELIX_MATERIAL_PA", "_HELIX_MATERIAL_PA_LANE",
-               "HELIX_READY"}),
+         Status::OUTDATED},
+        {"2.6.0, without the debug bundle", with({"HELIX_BOX_DRY"}), Status::OUTDATED},
+        {"current, hidden names", with({"HELIX_DEBUG_BUNDLE"}), Status::INSTALLED},
+        {"current, with the forwarders", with({"HELIX_DEBUG_BUNDLE", "HELIX_READY"}),
          Status::INSTALLED},
     };
     for (const auto& row : rows) {

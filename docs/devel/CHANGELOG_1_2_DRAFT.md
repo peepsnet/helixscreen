@@ -44,7 +44,7 @@ HelixScreen 1.2 is a large release: a home screen you lay out yourself, deeper f
 - **Faster on small boards** - screens open faster, covered screens stop drawing, and images are decoded once.
 - **New printers and firmware** - the Elegoo Centauri Carbon 2, WonderMaker ZR Ultra and ZR Ultra S, QIDI Plus 5, Creator 5 Reforge and the community K2 image.
 - **Android and iPhone** - Android TV, kiosk mode, printer power from Android, and the iPhone and iPad app through TestFlight.
-- **Five new languages** - Polish, Turkish, Dutch, Korean and English (UK). **New themes** - Petrol and Bamboo.
+- **Five new languages** - Polish, Turkish, Dutch, Korean and English (UK). Ukrainian can be chosen too, and reads in English until its translation arrives. Swedish is offered too (#2480). **New themes** - Petrol and Bamboo.
 - **K-Touch** - Wi-Fi setup from your phone, a boot splash, and a recovery program that installs updates and brings the screen back when one fails.
 - **Light and safety** - hold-to-fire E-Stop on the lock screen, Z jogs that never go below Z 0, a light that follows the screen's sleep or stays on after a failed print, and a Service Mode for working inside the printer.
 
@@ -70,6 +70,7 @@ HelixScreen 1.2 is a large release: a home screen you lay out yourself, deeper f
 
 - **Print Status shows every toolhead's temperature** (#1818) - and which parked head is preheating.
 - **Heads across the top of the Filament panel** - each with its target temperature or "Empty", and the same on Home's Tool Switcher.
+- **Every head on Home** - a printer with five or more tools gets a wide Tool Switcher by default, with each head's number, temperature and material, beside the bed and chamber temperatures.
 - **Snapmaker U1: set each toolhead's nozzle** - size and flow type per head, without the printer's own screen.
 - **Snapmaker U1 motor vibration compensation** - firmware 2.2.0's calibration, with a before and after check.
 - **Snapmaker U1 detection settings and SpoolLink** - bed and print detection levels (#2432), and SpoolLink tags read and written both ways with "Remember this tag?" (#2246).
@@ -79,6 +80,7 @@ HelixScreen 1.2 is a large release: a home screen you lay out yourself, deeper f
 - **Nozzle size checks** - a print sliced for another nozzle asks first, including one started from a slicer or web page, and an opted-in upload hold also covers nozzle size.
 - **Motor sync step at print start** (#1880) - AWD printers running `SYNC_MOTORS` see a Syncing Motors step.
 - **Bed plate setting** (#2383) - warns when a file was sliced for another plate, and can print at your plate's bed temperature with the HelixPrint plugin.
+- **Max flow test** - prints eight numbered patches, each faster than the last, over a range you can set; tap the best one to save how much your hotend can melt of that filament.
 
 **Printers**
 
@@ -110,6 +112,7 @@ HelixScreen 1.2 is a large release: a home screen you lay out yourself, deeper f
 - **Remote screen on 24-bit displays** (#2334), and the wake tap no longer clicks what is under it.
 - **Android** - Display Sleep works on tablets that stay awake, and a lost graphics context recovers (#2370).
 - **Probe after switching from a K2** to a printer HelixScreen cannot name.
+- **Eddy NG probes** (#2297) show as Eddy NG, and the screen names the console command that calibrates them instead of sending one that does not fit.
 - **Debug bundles** no longer stall on hosts with a huge system log.
 
 Every change, with the details, is in the 1.2.0-beta entries of the [changelog](https://github.com/prestonbrown/helixscreen/blob/main/CHANGELOG.md).

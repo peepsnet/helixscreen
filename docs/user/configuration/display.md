@@ -12,13 +12,13 @@ Display keys live in the `display` section unless the table says otherwise.
 
 | Key | Default | Values | What it does |
 |-----|---------|--------|--------------|
-| `brightness` (top level) | `80` | `10` to `100` | Screen brightness in percent. Set it with the slider at **Settings > Display > Brightness**, which is shown only on screens whose backlight HelixScreen can control. |
+| `brightness` (top level) | `100` | `10` to `100` | Screen brightness in percent. Set it with the slider at **Settings > Display > Brightness**, which is shown only on screens whose backlight HelixScreen can control. |
 | `dim_sec` | `600` | `0`, `30`, `60`, `120`, `300`, `600` | Seconds of inactivity before the screen dims. `0` never dims. Set it at **Settings > Display > Screen Dim**. A value that is not on this list snaps to the nearest one. |
 | `dim_brightness` | `30` | `1` to `100` | Brightness percentage while dimmed. |
 | `sleep_sec` | `3600` | `0`, `60`, `300`, `600`, `1200`, `1800`, `3600` | Seconds of inactivity before the screen turns off. `0` never sleeps. Set it at **Settings > Display > Display Sleep**. A value that is not on this list snaps to the nearest one. |
 | `sleep_while_printing` | `true` | `true` or `false` | Whether the screen may dim and sleep during a print. Set `false` to keep it lit for the whole print. A print starting wakes the screen either way. **Settings > Display > Sleep While Printing**. |
-| `chamber_light_sleep` | `false` | `true` or `false` | Switch the chamber light off a while after the screen sleeps on an idle printer, and back on when it wakes. Never acts during a print or any other busy printer operation, and only for a light that was on. Wake restores the strip's color and brightness and restarts its LED effects; a WLED, macro or output-pin light comes back through its own on command, with no saved color. Shown only when the printer has a chamber light. **Settings > Display > Light Off With Screen**. |
-| `chamber_light_sleep_delay` | `1` | `0` 1 minute, `1` 5 minutes, `2` 10 minutes, `3` 30 minutes, `4` 1 hour | How long after the screen sleeps the light goes off. **Settings > Display > Light Off Delay**. |
+| `chamber_light_sleep` | `false` | `true` or `false` | Switch the chamber light off after the screen sleeps on an idle printer, and back on when it wakes. Waits while a heater is on. Never acts during a print or any other busy printer operation, and only for a light that was on. Wake restores the strip's color and brightness and restarts its LED effects; a WLED, macro or output-pin light comes back through its own on command, with no saved color. Shown only when the printer has a chamber light. **Settings > Display > Light Off With Screen**. |
+| `chamber_light_sleep_delay` | `2` | `0` immediately, `1` 1 minute, `2` 5 minutes, `3` 10 minutes, `4` 30 minutes, `5` 1 hour | How long after the screen sleeps the light goes off. **Settings > Display > Light Off Delay**. |
 
 Dimming starts the screensaver at the same moment, so while a screensaver is selected the **Screen Dim** row is called **Screensaver after**. On a screen with no backlight control (an Android phone, for example) the screensaver is the only idle sign, and the row appears only while a screensaver is selected.
 
@@ -49,7 +49,7 @@ The names correspond to the menu entries Flying Toasters, Starfield, 3D Pipes, B
 
 The screensaver starts at the `dim_sec` mark and stops when `sleep_sec` turns the display off.
 
-Each screensaver measures how much processor time it uses on your hardware. If it would slow the printer it lowers its frame rate or detail, and steps back up once it has run comfortably for a while. A screensaver that is still too heavy at its lowest setting is skipped and another plays in its place, or, during a print, the Flip Clock, or a plain black screen if none fits. Your choice stays saved either way. The measurements are kept in `screensaver_levels` and are redone after an update or on different hardware. Delete that entry to have every screensaver measured again.
+Each screensaver measures how much processor time it uses on your hardware. If it would slow the printer it lowers its frame rate or detail, and steps back up once it has run comfortably for a while. A screensaver that is still too heavy at its lowest setting is skipped and another plays in its place, or, during a print, the Flip Clock. The Flip Clock itself is never skipped. Your choice stays saved either way. The measurements are kept in `screensaver_levels` and are redone after an update or on different hardware. Delete that entry to have every screensaver measured again.
 
 ---
 
@@ -90,7 +90,7 @@ For a panel whose colors look wrong. All four keys apply after a restart, have n
 
 | Key | Default | Values | What it does |
 |-----|---------|--------|--------------|
-| `language` (top level) | `"en"` | `"en"`, `"en-GB"`, `"de"`, `"fr"`, `"es"`, `"ru"`, `"pt"`, `"it"`, `"pl"`, `"tr"`, `"nl"`, `"zh"`, `"ja"`, `"ko"` | The language: English, British English, German, French, Spanish, Russian, Portuguese, Italian, Polish, Turkish, Dutch, Chinese, Japanese and Korean. ESP32 screens such as the BTT K-Touch offer every language except Chinese, Japanese and Korean. **Settings > Language & Time > Language**. |
+| `language` (top level) | `"en"` | `"en"`, `"en-GB"`, `"de"`, `"fr"`, `"es"`, `"ru"`, `"pt"`, `"it"`, `"pl"`, `"tr"`, `"nl"`, `"uk"`, `"sv"`, `"zh"`, `"ja"`, `"ko"` | The language: English, British English, German, French, Spanish, Russian, Portuguese, Italian, Polish, Turkish, Dutch, Ukrainian, Swedish, Chinese, Japanese and Korean. ESP32 screens such as the BTT K-Touch offer every language except Chinese, Japanese and Korean. **Settings > Language & Time > Language**. |
 | `time_format` | `0` | `0` 12-hour, `1` 24-hour | Whether the time reads "2:30 PM" or "14:30". **Settings > Language & Time > Time Format**. |
 | `date_format` | `1` until you pick one, then the saved choice (the first run follows the language's usual order) | `0` day month year, `1` month day year, `2` year month day | The order of day, month and year wherever HelixScreen shows a date. **Settings > Language & Time > Date Format**. |
 | `temp_unit` | `0` | `0` Celsius, `1` Fahrenheit | Whether temperatures read in degrees Celsius or Fahrenheit. **Settings > Appearance > Temperature Unit**. |

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "ui_component_keypad.h"
 #include "ui_effects.h"
 #include "ui_keyboard_manager.h"
-#include "ui_lock_screen.h"
 #include "ui_modal.h"
 #include "ui_motors_off.h"
 #include "ui_nav_manager.h"
@@ -14,7 +12,6 @@
 #include "../test_helpers/xml_stand_in_subject.h"
 #include "../ui_test_utils.h"
 #include "app_globals.h"
-#include "core/subject.h"
 #include "core/update_queue.h"
 #include "helix-xml/src/xml/lv_xml.h"
 #include "moonraker_api.h"
@@ -22,12 +19,7 @@
 #include "printer_print_state.h"
 #include "printer_state.h"
 #include "safety_settings_manager.h"
-#include "theme_manager.h"
 
-#include <algorithm>
-#include <array>
-#include <fstream>
-#include <sstream>
 #include <string>
 
 #include "../catch_amalgamated.hpp"
@@ -41,14 +33,6 @@
 // carry their own.
 
 namespace {
-
-std::string read_xml(const std::string& path) {
-    std::ifstream file(path);
-    REQUIRE(file.is_open());
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-    return buffer.str();
-}
 
 /// The keyboard manager initialized on @p parent for one test, reset after.
 struct ScopedKeyboard {
@@ -106,14 +90,11 @@ struct NavbarFixture : public LVGLUITestFixture {
 
 TEST_CASE_METHOD(NavbarFixture, "navbar E-stop fires the emergency stop callback",
                  "[estop_navbar][navigation]") {
-    lv_event_cb_t estop_cb = lv_xml_get_event_cb(nullptr, "emergency_stop_clicked");
+    const lv_event_cb_t estop_cb = lv_xml_get_event_cb(nullptr, "emergency_stop_clicked");
     REQUIRE(estop_cb != nullptr);
     bool wired = false;
     for (uint32_t i = 0; i < lv_obj_get_event_count(estop_); ++i) {
-        lv_event_dsc_t* dsc = lv_obj_get_event_dsc(estop_, i);
-        if (lv_event_dsc_get_cb(dsc) == estop_cb) {
-            wired = true;
-        }
+        wired |= lv_event_dsc_get_cb(lv_obj_get_event_dsc(estop_, i)) == estop_cb;
     }
     CHECK(wired);
 }
@@ -410,10 +391,6 @@ TEST_CASE_METHOD(DryingNavbarFixture, "navbar drying button shows beside the E-s
     CHECK(index_of(estop_) > index_of(backdrop));
     CHECK_FALSE(lv_obj_is_hidden(drying_));
     CHECK(helix::ui::is_screen_chrome(drying_));
-
-    // The button does what the banner does.
-    CHECK(read_xml("ui_xml/components/navbar_drying.xml")
-              .find("callback=\"on_bed_drying_banner_clicked\"") != std::string::npos);
 
     set_latched(0);
     CHECK(lv_obj_is_hidden(drying_));

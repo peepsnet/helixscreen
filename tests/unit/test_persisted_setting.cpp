@@ -14,7 +14,6 @@
 #include "bed_drying.h"
 #include "completion_alert_mode.h"
 #include "config.h"
-#include "core/subject.h"
 #include "core/update_queue.h"
 #include "display_settings_manager.h"
 #include "input_settings_manager.h"
@@ -85,6 +84,9 @@ const std::vector<Row>& rows() {
          SETB(safety().set_estop_require_confirmation),
          GET(safety().get_estop_require_confirmation),
          SUBJ(safety().subject_estop_require_confirmation)},
+        {"settings_estop_always", Mgr::Safety, false, "/safety/estop_always_visible", true,
+         SETB(safety().set_estop_always_visible), GET(safety().get_estop_always_visible),
+         SUBJ(safety().subject_estop_always_visible)},
         {"settings_cancel_escalation_enabled", Mgr::Safety, false,
          "/safety/cancel_escalation_enabled", true, SETB(safety().set_cancel_escalation_enabled),
          GET(safety().get_cancel_escalation_enabled),
@@ -113,6 +115,11 @@ const std::vector<Row>& rows() {
         {"settings_power_target", Mgr::Safety, false, "/safety/power_target", true,
          [](int v) { safety().set_power_target(static_cast<PowerTarget>(v)); },
          GET(safety().get_power_target), SUBJ(safety().subject_power_target)},
+        {"settings_test_print_confirm", Mgr::Safety, false,
+         "/safety/test_print_require_confirmation", true,
+         SETB(safety().set_test_print_require_confirmation),
+         GET(safety().get_test_print_require_confirmation),
+         SUBJ(safety().subject_test_print_require_confirmation)},
 
         // RemoteScreenSettingsManager
         {"settings_remote_screen_enabled", Mgr::RemoteScreen, true, "remote_screen/enabled", true,

@@ -1,12 +1,6 @@
 // Copyright (C) 2025-2026 356C LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/**
- * @file test_i18n_plural.cpp
- * @brief CLDR plural categories, and count strings picking their per-category
- *        form from a translation pack (prestonbrown/helixscreen#1808).
- */
-
 #include "../lvgl_test_fixture.h"
 #include "display_format.h"
 #include "display_numbering.h"
@@ -54,6 +48,9 @@ TEST_CASE("plural_category follows CLDR integer rules", "[i18n][plural]") {
         {"ru", C::One, {1, 21, 101}},
         {"ru", C::Few, {2, 3, 4, 22, 24, 122}},
         {"ru", C::Many, {0, 5, 11, 12, 13, 14, 20, 25, 111, 112}},
+        {"uk", C::One, {1, 21}},
+        {"uk", C::Few, {2, 22}},
+        {"uk", C::Many, {5, 11, 25, 111}},
         // Unlike Russian, Polish `one` is exactly 1.
         {"pl", C::One, {1}},
         {"pl", C::Few, {2, 4, 22, 24, 122}},
@@ -62,6 +59,7 @@ TEST_CASE("plural_category follows CLDR integer rules", "[i18n][plural]") {
         {"en", C::Other, {0, 2, 21, 1000000}},
         {"de", C::Other, {0, 1000000}},
         {"nl", C::One, {1}},
+        {"sv", C::One, {1}},
         {"tr", C::Other, {2}},
         // es and it add CLDR's `many` for exact millions.
         {"es", C::One, {1}},

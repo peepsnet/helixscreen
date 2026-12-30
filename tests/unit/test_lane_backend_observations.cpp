@@ -17,7 +17,6 @@
 #include "ams_backend_toolchanger.h"
 #include "ams_state.h"
 #include "ams_types.h"
-#include "app_globals.h"
 #include "core/update_queue.h"
 #include "filament_slot_override.h"
 #include "lane_apply.h"
@@ -28,16 +27,18 @@
 #include "printer_state.h"
 #include "test_helpers/ace_test_access.h"
 #include "test_helpers/ad5x_ifs_test_access.h"
+#include "test_helpers/afc_lane_feed.h"
 #include "test_helpers/afc_test_access.h"
 #include "test_helpers/backend_harness.h"
 #include "test_helpers/happy_hare_test_access.h"
+#include "test_helpers/held_clear_test_access.h"
+#include "test_helpers/mock_printer.h"
 #include "test_helpers/qidi_box_test_access.h"
 #include "test_helpers/registered_backend.h"
 #include "test_helpers/seeded_override.h"
 #include "test_helpers/toolchanger_test_access.h"
 #include "toolchanger_addon.h"
 
-#include <chrono>
 #include <filesystem>
 #include <mutex>
 #include <optional>
@@ -68,13 +69,12 @@ using helix::test::RegisteredBackend;
 namespace {
 /// A backend with no Moonraker behind it, registered so its lane ids are real.
 using Ad5xHarness = RegisteredBackend<AmsBackendAd5xIfs>;
-using AfcHarness = RegisteredBackend<AmsBackendAfc>;
-using HappyHareHarness = RegisteredBackend<AmsBackendHappyHare>;
-/// A CFS whose identity writes reach the box: an edit the box never receives
-/// is refused, and these cases edit lanes.
-class SentCfs : public AmsBackendCfs {
+using AfcHarness = RegisteredBackend<helix::test::SentAfc>;
+/// A backend whose edits reach the printer and are taken: one the printer never
+/// receives is refused, and these cases edit lanes.
+template <typename Backend> class Sent : public Backend {
   public:
-    using AmsBackendCfs::AmsBackendCfs;
+    using Backend::Backend;
     helix::AmsError execute_gcode(const std::string& /*gcode*/) override {
         return helix::AmsErrorHelper::success();
     }
@@ -88,61 +88,13 @@ class SentCfs : public AmsBackendCfs {
         return helix::AmsErrorHelper::success();
     }
 };
+using SentCfs = Sent<AmsBackendCfs>;
+using HappyHareHarness = RegisteredBackend<Sent<AmsBackendHappyHare>>;
 using CfsHarness = helix::test::RegisteredWired<SentCfs>;
 using AceHarness = RegisteredBackend<AmsBackendAce>;
 using SnapmakerHarness = helix::test::RegisteredWired<AmsBackendSnapmaker>;
 using ToolChangerHarness = RegisteredBackend<AmsBackendToolChanger>;
-/// A QIDI Box whose SAVE_VARIABLEs reach the printer, as SentCfs.
-class SentQidi : public AmsBackendQidi {
-  public:
-    using AmsBackendQidi::AmsBackendQidi;
-    helix::AmsError execute_gcode(const std::string& /*gcode*/) override {
-        return helix::AmsErrorHelper::success();
-    }
-    helix::AmsError execute_gcode(const std::string& /*gcode*/,
-                                  helix::SharedCallback<void()> on_complete,
-                                  helix::SharedCallback<void(const MoonrakerError&)> /*on_error*/,
-                                  bool /*silent*/) override {
-        if (on_complete) {
-            on_complete();
-        }
-        return helix::AmsErrorHelper::success();
-    }
-};
-using QidiHarness = helix::test::RegisteredWired<SentQidi>;
-
-/// An AFC backend running the real apply_user_edit dispatch chain, whose
-/// SET_COLOR/SET_MATERIAL send answers the way a refused Moonraker call does:
-/// through the error callback, after the send itself already returned
-/// (prestonbrown/helixscreen#1633).
-class RefusedGcodeAfc : public AmsBackendAfc {
-  public:
-    using AmsBackendAfc::AmsBackendAfc;
-
-    // Per command: a case refusing only one SET_* proves that dispatch's own
-    // cancel, where refusing both lets either cancel clear the shared guard.
-    bool refuse_set_color = false;
-    bool refuse_set_material = false;
-
-    helix::AmsError execute_gcode(const std::string& gcode, helix::SharedCallback<void()>,
-                                  helix::SharedCallback<void(const MoonrakerError&)> on_error,
-                                  bool /*silent*/ = true) override {
-        const bool refused = (refuse_set_color && gcode.rfind("SET_COLOR ", 0) == 0) ||
-                             (refuse_set_material && gcode.rfind("SET_MATERIAL ", 0) == 0);
-        if (refused && on_error &&
-            (gcode.rfind("SET_COLOR ", 0) == 0 || gcode.rfind("SET_MATERIAL ", 0) == 0)) {
-            // Inline, on the dispatching thread, while apply_user_edit still
-            // holds the backend mutex: the tightest shape the callback fires in.
-            MoonrakerError err;
-            err.type = MoonrakerErrorType::JSON_RPC_ERROR;
-            err.message = "macro refused";
-            on_error(err);
-        }
-        return helix::AmsErrorHelper::success();
-    }
-};
-
-using RefusedGcodeAfcHarness = RegisteredBackend<RefusedGcodeAfc>;
+using QidiHarness = helix::test::RegisteredWired<Sent<AmsBackendQidi>>;
 
 /// One `box` object, delivered the way Moonraker delivers it. Which schema
 /// parsed, and whether the frame counts as a full update at all, are decisions
@@ -629,7 +581,10 @@ const NamedRun kEditRows[] = {
      }},
     {"Snapmaker",
      [] {
-         SnapmakerHarness harness;
+         // Its record write goes to the API itself, so this row has a printer to take it.
+         MockPrinter printer;
+         printer.state.update_from_status({{"webhooks", {{"state", "ready"}}}});
+         SnapmakerHarness harness(&printer.api);
          snapmaker_idle(*harness); // an edit writes print_task_config only once a state is read
          edit_between_frames(*harness, 0, [&] {
              feed_filament_detect(
@@ -757,32 +712,6 @@ TEST_CASE_METHOD(LVGLTestFixture,
     REQUIRE(after.firmware.has_value());
     CHECK_FALSE(after.firmware->color_rgb.has_value());
     CHECK_FALSE(after.firmware->material.has_value());
-}
-
-TEST_CASE_METHOD(LVGLTestFixture, "a SET_* Moonraker refuses withdraws the edit's pending record",
-                 "[lane][pending][afc]") {
-    RefusedGcodeAfcHarness harness(nullptr, nullptr);
-    SECTION("a refused SET_COLOR") {
-        harness->refuse_set_color = true;
-    }
-    SECTION("a refused SET_MATERIAL") {
-        harness->refuse_set_material = true;
-    }
-    init_afc_lanes(*harness);
-    feed_afc_lane(
-        *harness, "lane1",
-        {{"prep", true}, {"status", "Loaded"}, {"color", "#ED2C2C"}, {"material", "PLA"}});
-
-    auto edit = harness->get_slot_info(0);
-    edit.color_rgb = 0x00FF00u;
-    edit.material = "PETG";
-    helix::test::edit_slot_as_user(*harness, 0, edit);
-    REQUIRE(lane_sources(harness.lane(0)).pending.has_value());
-
-    // The refusal arrives on the error callback and hops to the main thread.
-    helix::ui::UpdateQueue::instance().drain();
-    CHECK_FALSE(lane_sources(harness.lane(0)).pending.has_value());
-    CHECK(harness->get_slot_info(0).material == "PLA");
 }
 
 namespace {
@@ -1529,6 +1458,12 @@ TEST_CASE_METHOD(LVGLTestFixture, "only a changed spool id clears a Qidi overrid
 
         fire_vars(*harness, row.after);
         helix::ui::UpdateQueue::instance().drain();
+        // Only a swap starts the wait for a second reading.
+        const bool clear_held = helix::HeldClearTestAccess::timer(*harness) != nullptr;
+        CHECK(clear_held != row.override_kept);
+        if (clear_held) {
+            helix::HeldClearTestAccess::pass_delay(*harness);
+        }
 
         const auto kept = QidiBoxTestAccess::get_override(*harness, 0);
         CHECK(kept.has_value() == row.override_kept);
@@ -1727,47 +1662,10 @@ TEST_CASE_METHOD(LVGLTestFixture, "ACE's REST bridge leaves a user's edit standi
     const auto shown = harness->get_slot_info(0);
     CHECK(shown.color_rgb == 0x00FF00u);
     CHECK(shown.material == "ABS");
-    CHECK(shown.nozzle_temp_min == 240);
-    CHECK(shown.nozzle_temp_max == 260);
+    CHECK(shown.nozzle_temp_min == 250); // the record keeps one temperature
+    CHECK(shown.nozzle_temp_max == 250);
     REQUIRE(harness->tag_reading(0).has_value());
     CHECK(harness->tag_reading(0)->material == "PETG");
-}
-
-TEST_CASE_METHOD(LVGLTestFixture, "ACE's REST bridge keeps the hub's temps under a colour edit",
-                 "[lane][ace][tag_reading]") {
-    AceHarness harness(nullptr, nullptr);
-    const auto slots = [](int temp_min, int temp_max) {
-        return nlohmann::json{
-            {"slots", nlohmann::json::array({nlohmann::json{{"status", "ready"},
-                                                            {"color", "#ED2C2C"},
-                                                            {"material", "PETG"},
-                                                            {"temp_min", temp_min},
-                                                            {"temp_max", temp_max}}})},
-        };
-    };
-
-    SECTION("a colour-only edit leaves the temperatures the hub's") {
-        AceTestAccess::parse_slots(*harness, slots(230, 250));
-        auto edit = harness->get_slot_info(0);
-        edit.color_rgb = 0x00FF00u;
-        helix::test::edit_slot_as_user(*harness, 0, edit);
-        AceTestAccess::parse_slots(*harness, slots(235, 255));
-        CHECK(harness->get_slot_info(0).nozzle_temp_min == 235);
-        CHECK(harness->get_slot_info(0).nozzle_temp_max == 255);
-    }
-    SECTION("a record loaded at a restart leaves the temperatures the hub's") {
-        // The stored record keeps a nozzle temperature for every edit, so it
-        // is no declaration of one.
-        helix::ams::FilamentSlotOverride ovr;
-        ovr.material = "PETG";
-        ovr.color_rgb = 0x00FF00u;
-        ovr.color_set = true;
-        ovr.nozzle_temp = 240;
-        AceTestAccess::seed_override(*harness, 0, ovr);
-        AceTestAccess::parse_slots(*harness, slots(235, 255));
-        CHECK(harness->get_slot_info(0).nozzle_temp_min == 235);
-        CHECK(harness->get_slot_info(0).nozzle_temp_max == 255);
-    }
 }
 
 TEST_CASE_METHOD(LVGLTestFixture, "a Snapmaker tag leaving takes its multi-colour with it",

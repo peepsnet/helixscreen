@@ -50,6 +50,13 @@ void ui_wizard_init_subjects();
  */
 void ui_wizard_deinit_subjects();
 
+namespace helix::wizard {
+/// Runs the shown step's cleanup, which expires its pending async results.
+/// ui_wizard_deinit_subjects() deletes the step's widgets without it, so a session
+/// abandoned at runtime calls this first.
+void cleanup_shown_step();
+} // namespace helix::wizard
+
 /**
  * Register event callbacks
  *
@@ -85,6 +92,28 @@ lv_obj_t* ui_wizard_create(lv_obj_t* parent);
  * @param step Wizard step id from the step registry.
  */
 void ui_wizard_navigate_to_step(helix::wizard::StepId step);
+
+/**
+ * Whether a step change (Next, Back or a request below) is pending
+ */
+// NAMESPACE_OK: joins this header's global ui_wizard_* free-function API
+bool ui_wizard_is_navigating();
+
+/**
+ * Go to @p step on the next tick, under the same guard as Next and Back.
+ *
+ * @return false, and nothing done, without a wizard or while a change is pending
+ */
+// NAMESPACE_OK: joins this header's global ui_wizard_* free-function API
+bool ui_wizard_request_step(helix::wizard::StepId step);
+
+/**
+ * End the session as its Cancel button does (the wizard's cancel callback).
+ *
+ * @return false, and nothing done, without a callback or while a change is pending
+ */
+// NAMESPACE_OK: joins this header's global ui_wizard_* free-function API
+bool ui_wizard_cancel_session();
 
 /**
  * Set wizard title

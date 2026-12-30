@@ -11,13 +11,10 @@
 #include "ams_error.h"
 #include "ams_types.h"
 #include "app_globals.h"
-#include "core/text_io.h"
 #include "core/update_queue.h"
 #include "filament_slot_override_store.h"
-#include "lane_source_store.h"
 #include "moonraker_api_mock.h"
 #include "moonraker_client_mock.h"
-#include "notice.h"
 #include "printer_state.h"
 #include "settings_manager.h"
 #include "test_helpers/backend_harness.h"
@@ -30,7 +27,6 @@
 #include <vector>
 
 #include "../catch_amalgamated.hpp"
-#include "hv/json.hpp"
 
 using helix::AmsBackendQidi;
 using helix::DryerInfo;
@@ -231,8 +227,12 @@ TEST_CASE("QIDI Box write path sends the stock load, unload and mapping commands
         {"load without CLEAR_NOZZLE", json::object(), true, false,
          [](auto& b) { return b.load_filament(2); },
          "M109 S250\nEXTRUDER_LOAD SLOT=slot2\nM104 S0"},
-        {"unload a slot", json::object(), true, true, [](auto& b) { return b.unload_filament(1); },
-         unload.c_str()},
+        {"unload a slot that is not the loaded one",
+         {{"last_load_slot", "slot2"}},
+         true,
+         true,
+         [](auto& b) { return b.unload_filament(1); },
+         nullptr},
         {"unload the loaded slot",
          {{"last_load_slot", "slot2"}},
          true,
@@ -240,18 +240,27 @@ TEST_CASE("QIDI Box write path sends the stock load, unload and mapping commands
          [](auto& b) { return b.unload_filament(-1); },
          unload.c_str()},
         {"unload a later box's slot",
-         {{"box_count", 2}},
+         {{"box_count", 2}, {"last_load_slot", "slot5"}},
          true,
          true,
          [](auto& b) { return b.unload_filament(5); },
          unload.c_str()},
         {"unload with nothing loaded", json::object(), true, true,
          [](auto& b) { return b.unload_filament(-1); }, nullptr},
-        {"unload without M603", json::object(), false, true,
+        {"unload without M603",
+         {{"last_load_slot", "slot1"}},
+         false,
+         true,
          [](auto& b) { return b.unload_filament(1); },
          "M109 S250\nEXTRUDER_UNLOAD SLOT=slot1\nM104 S0"},
         {"change to tool 3", json::object(), true, true, [](auto& b) { return b.change_tool(3); },
          "M109 S250\nEXTRUDER_LOAD SLOT=slot3\nCLEAR_NOZZLE\nM104 S0"},
+        {"change to a tool no slot feeds",
+         {{"value_t0", "slot2"}},
+         true,
+         true,
+         [](auto& b) { return b.change_tool(2); },
+         nullptr},
         {"change to a tool mapped into a later box",
          {{"box_count", 2}, {"value_t0", "slot5"}},
          true,
@@ -281,8 +290,7 @@ TEST_CASE("QIDI Box write path sends the stock load, unload and mapping commands
         const auto err = row.op(backend);
         if (row.sent) {
             CHECK(err.success());
-            REQUIRE(backend.sent.size() == 1);
-            CHECK(backend.sent[0] == row.sent);
+            CHECK(backend.script() == row.sent);
         } else {
             CHECK_FALSE(err.success());
             CHECK(backend.sent.empty());
@@ -408,7 +416,9 @@ TEST_CASE("QIDI Box multi_color_controller dialect loads and unloads through the
         REQUIRE(backend.load_filament(2).success());
         expected = "MULTI_COLOR_LOAD SLOT=slot2";
     }
-    SECTION("an unload of a named slot") {
+    SECTION("an unload of a named slot, jammed on its way out") {
+        fire_vars(backend, json{{"last_load_slot", "slot1"}});
+        fire_vars(backend, json{{"slot1", -2}});
         REQUIRE(backend.unload_filament(1).success());
         expected = "MULTI_COLOR_UNLOAD SLOT=slot1";
     }

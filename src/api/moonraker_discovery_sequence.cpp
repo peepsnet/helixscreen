@@ -65,6 +65,7 @@
 #include "standalone_dryer_providers.h"
 #include "stepper_resonance_calibration.h"
 #include "system/platform_tls.h"
+#include "tool_heaters.h"
 #include "tool_offsets.h"
 #include "toolchanger_addon.h"
 #include "unit_conversions.h"
@@ -933,6 +934,25 @@ void MoonrakerDiscoverySequence::on_klippy_gate(uint64_t seq, const json& server
         hardware_->set_server_takes_print_start_tools(takes_tools);
     }
 
+    // Read at the gate, so they arrive with Klippy down too. A repeat from a
+    // later pass is the presenter's to drop.
+    if (const json* result = helix::json_util::find_member(server_info_response, "result")) {
+        if (const json* warnings = helix::json_util::find_array(*result, "warnings")) {
+            constexpr size_t kMaxWarnings = 10;
+            size_t count = 0;
+            for (const auto& item : *warnings) {
+                std::string text = helix::json_util::as_string(item);
+                if (text.empty()) {
+                    continue;
+                }
+                client_.emit_event(helix::moonraker_event::server_warning(std::move(text)));
+                if (++count == kMaxWarnings) {
+                    break;
+                }
+            }
+        }
+    }
+
     // Allow "ready" and "shutdown" — both have valid Klipper objects.
     // Abort on "startup", "error", or unknown states.
     if (klippy_state != "ready" && klippy_state != "shutdown") {
@@ -950,7 +970,7 @@ void MoonrakerDiscoverySequence::on_klippy_gate(uint64_t seq, const json& server
         // The gate also stops the subscription that would have carried
         // Klippy's state and reason, so fetch them: a config error at
         // connect has no other way to reach the recovery dialog.
-        client_.poll_klippy_state_until_settled();
+        client_.poll_klippy_state_until_settled(klippy_state == "error");
 
         // Deferred (retryable): notify_klippy_ready retries, and so does the
         // poll above once it sees Klippy settle.
@@ -1818,6 +1838,8 @@ const SubscriptionContributor kSubscriptionContributors[] = {
          return helix::chamber::required_status_objects(hw.chamber_diagnostics_object(),
                                                         hw.chamber_filter_fan_pin());
      }},
+    // The extruder several tools share, which says whose heater it holds.
+    {"tool_heaters", &helix::tool_heaters::required_status_objects},
     // Tool-changer add-ons (dock sensors, feeder).
     {"toolchanger_addon", &helix::toolchanger_addon::required_status_objects},
     // Motor compensation's saved switch and whether a calibration backs it.

@@ -12,13 +12,13 @@
 #include "app_globals.h"
 #include "bed_occupancy_state.h"
 #include "bed_plate_context.h"
-#include "display_settings_manager.h"
 #include "helix-xml/src/xml/lv_xml.h"
 #include "pa_tower_plan.h"
 #include "pa_tower_start.h"
 #include "pa_tuning.h"
 #include "printer_discovery.h"
 #include "printer_state.h"
+#include "safety_settings_manager.h"
 
 #include <memory>
 #include <optional>
@@ -238,16 +238,26 @@ TEST_CASE_METHOD(TowerStartFixture, "starting a tower asks once, and Start marks
     int starts = 0;
     put_part_on_bed();
 
-    helix::ui::confirm_tower_print("Clear the plate.", owner.token(), [&starts] { ++starts; });
+    helix::ui::confirm_tower_print("Clear the plate.", {}, owner.token(), [&starts] { ++starts; });
     answer("btn_secondary");
     CHECK(starts == 0);
     CHECK(bed_->state().current().occupied);
 
-    helix::ui::confirm_tower_print("Clear the plate.", owner.token(), [&starts] { ++starts; });
+    helix::ui::confirm_tower_print("Clear the plate.", {}, owner.token(), [&starts] { ++starts; });
     answer("btn_primary");
     CHECK(starts == 1);
     CHECK_FALSE(bed_->state().current().occupied);
     CHECK(ModalStack::instance().top_dialog() == nullptr);
+
+    // With the confirmation off, a bed that may hold a print still asks.
+    auto& safety = helix::SafetySettingsManager::instance();
+    safety.set_test_print_require_confirmation(false);
+    put_part_on_bed();
+    helix::ui::confirm_tower_print("Clear the plate.", {}, owner.token(), [&starts] { ++starts; });
+    safety.set_test_print_require_confirmation(true);
+    CHECK(starts == 1);
+    answer("btn_primary");
+    CHECK(starts == 2);
 }
 
 TEST_CASE_METHOD(TowerStartFixture, "the linear tower's setup asks one question, not two",

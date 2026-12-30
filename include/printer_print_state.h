@@ -87,7 +87,8 @@ class PrinterPrintState {
         last_gcode_z_mm_ = 0.0;
         have_gcode_z_ = false;
         print_clock_s_ = 0.0;
-        height_layer_pending_ = {};
+        print_filament_mm_ = 0.0;
+        height_layer_ = {};
         layer_z_derived_ = false;
         has_real_layer_data_ = false;
         // A sticky printer capability, kept across prints but not across printers.
@@ -720,6 +721,17 @@ class PrinterPrintState {
     lv_subject_t* get_machine_motion_blocked_subject() {
         return &machine_motion_blocked_;
     }
+    /**
+     * @brief Whether a jog the user asks for would ruin something: 1 while a print is
+     *        Preparing or Printing, spools lie on the bed, or a firmware routine moves
+     *        the head
+     *
+     * machine_motion_blocked without the pause: a paused print is when people jog the
+     * head away to clear a clog. helix::user_jog_allowed() is the C++ reader.
+     */
+    lv_subject_t* get_user_jog_blocked_subject() {
+        return &user_jog_blocked_;
+    }
     /// True once a print_stats frame has been applied. Until then the job
     /// state subjects hold their STANDBY defaults, not what Klipper is doing.
     [[nodiscard]] bool print_stats_received() const {
@@ -826,6 +838,12 @@ class PrinterPrintState {
     /// such text may have been set at any time before the screen connected.
     [[nodiscard]] bool display_message_from_snapshot() const {
         return display_message_from_snapshot_;
+    }
+
+    /// 1 when display_message is visible and is not the text already up when the
+    /// current print start began (for the print start step list).
+    lv_subject_t* get_preparing_message_visible_subject() {
+        return &preparing_message_visible_;
     }
 
     /// 1 when display_message is non-empty, 0 when empty (for XML visibility binding)
@@ -1506,13 +1524,13 @@ class PrinterPrintState {
     // carries virtual_sdcard). Reset per-print (motion belongs to the print).
     double last_gcode_z_mm_ = 0.0;
     bool have_gcode_z_ = false;
-    // print_stats.print_duration unrounded: the clock the Z-derived layer's
-    // dwell runs on. It is the printer's own print time, so it stands still
+    // print_stats.print_duration and filament_used unrounded, for the Z-derived
+    // layer. The duration is the printer's own print time, so it stands still
     // while paused (a pause park never becomes a layer) and follows the mock's
     // --sim-speed. Reset per-print.
     double print_clock_s_ = 0.0;
-    // A Z-derived layer waiting out kHeightLayerDwellSeconds. Reset per-print.
-    HeightLayerPending height_layer_pending_;
+    double print_filament_mm_ = 0.0;
+    HeightLayerTracker height_layer_;
 
     // Print time tracking subjects (in seconds)
     helix::Subject print_duration_{};      // Extrusion-only elapsed time (Moonraker print_duration)
@@ -1548,7 +1566,9 @@ class PrinterPrintState {
     std::atomic<bool> status_proven_{false};
     std::atomic<bool> idle_proven_{false};
     bool job_holds_ = false;
+    bool job_blocks_jog_ = false; ///< the print's half of user_jog_blocked
     void refresh_idle_proof(bool motion_blocked);
+    helix::Subject user_jog_blocked_{};        // Integer 0/1: see get_user_jog_blocked_subject()
     helix::Subject machine_motion_blocked_{};  // Integer 0/1: job_holds_machine_ || spool_latch_
                                                // || firmware_activity_holds_
     helix::Subject firmware_activity_shown_{}; // Integer 0/1
@@ -1611,14 +1631,15 @@ class PrinterPrintState {
     double excluded_work_share_ = 0.0;
 
     // print_duration and progress where this job's preparation handed over to
-    // printing, fed to eta_estimator_. Unset until that edge is seen in this
-    // job, so a reconnect mid-print takes nothing out of the rate. Progress is
-    // the byte position until the first M73 percent after the edge moves both
-    // onto the slicer's scale.
+    // printing, fed to eta_estimator_. Progress is the byte position until the
+    // first M73 percent after the edge moves both onto the slicer's scale. A job
+    // joined while it prints has no edge: with M73 its first percents start the
+    // rate, and without it the whole clock counts.
     struct EtaPrepEnd {
         int clock_s = 0;
         double fraction = -1.0;
         bool on_slicer_scale = false;
+        bool mid_percent = false; ///< The percent began at an unknown time before clock_s
     };
     EtaPrepEnd eta_prep_end_;
 
@@ -1712,6 +1733,11 @@ class PrinterPrintState {
     helix::Subject display_message_visible_{}; // Integer: 1 when non-empty, 0 when empty
     char display_message_buf_[128]{};          // Buffer for message storage
     bool display_message_from_snapshot_ = false;
+    /// display_message as it stood when the current print start began; empty
+    /// once the message changes. Klipper sends changes only, so an unchanged
+    /// text was set before this print.
+    std::string message_before_start_;
+    helix::Subject preparing_message_visible_{};
 
     // print_stats.message from Klipper (set by firmware on pause/error to describe reason)
     helix::Subject print_message_{}; // String: e.g. "Filament Sensor: Runout Detected"

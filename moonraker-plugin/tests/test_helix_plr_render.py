@@ -108,9 +108,9 @@ def test_heat_wait_sets_then_waits_without_blocking_gcode():
     assert not any(l.startswith(("M190", "TEMPERATURE_WAIT")) for s in steps for l in s.lines)
 
 
-def test_tier1_prepare_stops_above_the_resume_point():
-    steps = render_prepare_script(plan(tier=1), PROFILE, 12.45, 5.0)
-    assert steps[-1] == ("position", ["G90", "G1 X110.5 Y95.25 F6000"])
+def test_tier1_prepare_stops_above_the_spot_to_jog_onto():
+    steps = render_prepare_script(plan(tier=1, touch_xy=(20.0, 30.0)), PROFILE, 12.45, 5.0)
+    assert steps[-1] == ("position", ["G90", "G1 X20 Y30 F6000"])
 
 
 def test_skipping_the_chamber_wait_still_sets_the_chamber():
@@ -166,6 +166,20 @@ def test_no_purge_location_primes_at_the_home_position():
     steps = dict(render_commit_script(plan(purge_xy=None), PROFILE, "trusted"))
     assert steps["heat_nozzle"] == ["M104 S220"]
     assert not any(l.startswith("G1 X") for l in steps["purge"])
+
+
+@pytest.mark.parametrize("skew, line", [("My Lantern", "SKEW_PROFILE LOAD=\"My Lantern\""),
+                                        ("", "SET_SKEW CLEAR=1")])
+def test_skew_correction_is_on_at_the_part_and_off_at_the_edges_of_travel(skew, line):
+    p = plan(tier=1, skew=skew, purge_xy=None, park_xy=(120.0, 120.0))
+    assert dict(render_prepare_script(p, PlrProfile(tier=1), 12.45, 5.0))["position"][0] == line
+    p = plan(tier=2, skew=skew, purge_xy=None, park_xy=(120.0, 120.0))
+    lines = flat(render_commit_script(p, PROFILE, "trusted"))
+    set_at = [i for i, l in enumerate(lines) if "SKEW" in l]
+    moves = [i for i, l in enumerate(lines) if l.startswith("G1 X")]
+    assert lines[set_at[0]] == "SET_SKEW CLEAR=1" and set_at[0] < moves[0]
+    assert lines[set_at[-1]] == line and set_at[-1] < moves[-1]
+    assert (moves[0] < set_at[-1]) is bool(skew)
 
 
 def test_restore_without_a_mesh_or_layers():
@@ -292,6 +306,7 @@ def test_purge_takes_the_first_clear_edge(objects, purge):
 from helix_plr_render import mesh_adjustment  # noqa: E402
 
 FLAT_MESH = {"points": [[0.1, 0.1], [0.1, 0.1]], "min": [0.0, 0.0], "max": [200.0, 200.0]}
+SLOPE = dict(FLAT_MESH, points=[[0.0, 2.0], [0.0, 2.0]])
 FADE = {"fade_start": 1.0, "fade_end": 10.0, "fade_target": 0.0}
 
 
@@ -300,7 +315,11 @@ FADE = {"fade_start": 1.0, "fade_end": 10.0, "fade_target": 0.0}
     (dict(part_top_z=12.0, mesh=FLAT_MESH, mesh_loadable="default"), "12.15"),
     (dict(part_top_z=12.0, mesh=FLAT_MESH, mesh_loadable=None), "12.05"),
     (dict(part_top_z=12.0, mesh=FLAT_MESH, mesh_loadable="default", mesh_fade=FADE), "12.05"),
-], ids=["plan_defaults", "mesh_loaded", "mesh_lost", "mesh_faded_out"])
+    (dict(part_top_z=12.0, mesh=SLOPE, mesh_loadable="default", touch_xy=(20.0, 0.0)), "12.25"),
+    # Without the mesh, 0.2 at the touch and 1.105 at the resume point part by 0.905.
+    (dict(part_top_z=12.0, mesh=SLOPE, mesh_loadable=None, touch_xy=(20.0, 0.0)), "11.145"),
+], ids=["plan_defaults", "mesh_loaded", "mesh_lost", "mesh_faded_out", "mesh_at_the_touch",
+        "mesh_lost_between_touch_and_resume"])
 def test_tier1_declares_z_at_the_part_top(given, z):
     steps = render_commit_script(plan(tier=1, **given), PROFILE, "part_top")
     assert steps[0] == ("z_reference", ["SET_KINEMATIC_POSITION Z=%s SET_HOMED=Z" % z, "G91",
@@ -324,11 +343,27 @@ def test_the_lifted_height_clears_the_part_top():
     assert "G1 Z18 F300" in steps["move_to_resume"]
 
 
-def test_without_a_purge_line_the_nozzle_heats_at_the_park_position():
-    purge = dict(render_commit_script(plan(tier=1, part_top_z=12.0, purge_xy=None,
-                                           park_xy=(220.0, 220.0)), PROFILE,
-                                      "part_top"))["heat_nozzle"]
-    assert purge == ["G90", "G1 Z17.4 F300", "G1 X220 Y220 F6000", "M104 S220"]
+def test_without_a_purge_line_only_a_nozzle_that_was_on_the_part_primes_there():
+    def commit(tier, z_reference, **kw):
+        p = plan(**{**dict(tier=tier, part_top_z=12.0, purge_xy=None, park_xy=(215.0, 215.0)), **kw})
+        return render_commit_script(p, PROFILE, z_reference)
+
+    assert dict(commit(2, "trusted"))["heat_nozzle"] == [
+        "G90", "G1 Z17.4 F300", "G1 X215 Y215 F6000", "M104 S220"]
+    steps = commit(1, "part_top")
+    assert not any("X215" in l for l in flat(steps))
+    pushes = [l for l in flat(steps) if l.startswith("G1 E")]
+    assert pushes == ["G1 E1 F2100", "G1 E1 F300"]     # the standby retract, then what oozed
+    last = dict(steps)["move_to_resume"]
+    assert last.index(pushes[0]) > last.index("G1 Z12.4 F300")
+    assert "purge" in dict(commit(1, "part_top", purge_xy=(5.0, 5.0, 65.0, 5.0)))
+    # Cut after the file's G10: the G10 sent here must not retract a second time.
+    state = resume_state()
+    state.retracted = True
+    for method, push in (("measured", "G1 E5 F2100"), ("layer_start", "G1 E1 F2100")):
+        lines = flat(commit(1, "part_top", state=state, method=method,
+                            snapshot={**SNAPSHOT, "retraction": {"length": 4.0}}))
+        assert lines.index(push) < lines.index("G10")
 
 
 def test_a_purge_macro_heats_at_the_park_position_too():

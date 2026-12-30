@@ -26,9 +26,9 @@
 #include "printer_state.h"
 #include "src/ui/panel_widgets/dryer_model.h"
 #include "temperature_sensor_manager.h"
+#include "tool_state.h"
 #include "width_sensor_manager.h"
 
-#include <cstring>
 #include <functional>
 #include <set>
 #include <string>
@@ -77,6 +77,8 @@ const std::vector<std::pair<std::string, Owner>>& owners() {
         t.emplace_back("perf_available",
                        Owner{[] { perf::PerformanceState::instance().init_subjects(); },
                              [] { perf::PerformanceState::instance().deinit_subjects(); }});
+        t.emplace_back("tool_heads_many", Owner{[] { ToolState::instance().init_subjects(); },
+                                                [] { ToolState::instance().deinit_subjects(); }});
         const Owner printer{[] { get_printer_state().init_subjects(true); },
                             [] { get_printer_state().deinit_subjects(); }};
         for (const char* n :

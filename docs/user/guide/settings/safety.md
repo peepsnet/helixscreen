@@ -8,6 +8,17 @@ Rows for hardware your printer doesn't have are hidden, so your list may be shor
 
 ---
 
+## Always show E-Stop
+
+| Setting | What happens |
+|---------|--------------|
+| **Off** (default) | The E-Stop button shows only while a print or other job is running |
+| **On** | It also stays up when nothing is printing |
+
+When nothing is running and the printer is disconnected or Klipper is not ready, the button is grayed out. It never shows during first-time setup or touch calibration. Added in 1.2.
+
+---
+
 ## E-Stop Confirmation
 
 | Setting | What happens |
@@ -45,6 +56,19 @@ How long to wait before the emergency stop: **15**, **30** (default), **60** or 
 | **Off** | Tapping a macro button runs it straight away |
 
 Keep it on if you have macros that move the toolhead, heat the printer or do anything else you wouldn't want set off by a stray tap. Turn it off if you run macros often and trust your fingers. Macros that take parameters always open a form first, whatever this says.
+
+---
+
+## Confirm test prints
+
+> Added in 1.2.
+
+| Setting | What happens |
+|---------|--------------|
+| **On** (default) | Before a test print starts, HelixScreen says whose macros it follows and asks |
+| **Off** | The test print starts straight away |
+
+Test prints are the test cube, the skew ring, the pressure advance towers and the first-layer test. With the setting off, HelixScreen still asks when the last print may be on the bed. A printer's maker can have it start off. Your own choice always stands.
 
 ---
 

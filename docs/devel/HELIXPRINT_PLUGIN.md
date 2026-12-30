@@ -24,8 +24,8 @@ gives it two things the app does not have:
 - **It runs where the files are**, usually on hardware stronger than the screen, and it is up
   whenever Moonraker is, whether or not any HelixScreen is connected.
 
-The app works without the plugin. Every feature has an app-side fallback, or is an
-optimization the app does without, and the app picks between plugin and fallback per feature,
+The app works without the plugin. A feature has an app-side fallback, is an optimization the
+app does without, or needs the plugin. The app picks between plugin and fallback per feature,
 never per plugin version. A remote screen (the K-Touch, a tablet, a desktop build) benefits
 most, because it is the one that is not always connected and cannot afford to read whole files.
 
@@ -36,9 +36,9 @@ most, because it is the one that is not always connected and cannot afford to re
   (`filament_accounting`) is not one of them: it never deducts, stays out of the way wherever
   something else switches the spool, and without it a multi-tool printer charges the wrong
   spools, so it is on wherever Moonraker loads `[spoolman]`, with no settings switch.
-- **Every feature attempts an app-side fallback.** Where the fallback is weak or impossible, the
-  feature's section says so under **Fallback**; a feature with none is plugin-only, and its row
-  says so (`NeedsPlugin`).
+- **A new feature lives in the plugin only**, unless a stated reason needs an app-side version
+  too; the feature's section gives that reason under **Fallback**. Without the plugin the app
+  hides a plugin-only feature or offers the install (`NeedsPlugin`). Existing fallbacks stay.
 - **What Moonraker already does stays with Moonraker**: storing app settings (the app already
   uses the `helix-screen` namespace), phone notifications (`[notifier]`), timelapse, zeroconf.
 - **No feature moves the machine on its own.** The plugin sends motion, heat or print-control
@@ -400,7 +400,7 @@ its row there.
 | `no_virtual_sdcard` | `plr` | Klipper has no [virtual_sdcard] section. |
 | `store_unwritable` | `plr` | The plugin can't save its recovery data to disk. |
 | `not_listed` | `plr` | Not set up for this printer model yet. |
-| `gantry_drops` | `plr` | This printer's gantry drops when the power is cut, so a print can't be resumed. |
+| `gantry_drops` | `plr` | Cutting the power can tilt this printer's bed or gantry, so a print can't be resumed. |
 | `delta_kinematics` | `plr` | A delta printer can't home X and Y without moving Z, so a print can't be resumed. |
 | `firmware_recovery` | `plr` | This printer's firmware has its own power-loss recovery. |
 | `klipper_config_unread` | `plr` | Waiting to read the printer's configuration from Klipper. |
@@ -701,7 +701,7 @@ Settings > Printing > Apply start options to prints from other apps.
 |------|------|
 | `moonraker-plugin/helix_print_hooks.py` | `standing_gcode()`, `hook_gcode()` (pure), `PrintHooks` (history handler, `screen_start` endpoint) |
 | `include/ams_print_routing.h#standing_print_gcode` | `IPrintRouting::standing_print_gcode()`, the capability: per-print choices that still apply to a running print. Default empty |
-| `src/printer/ams_backend_snapmaker.cpp#standing_print_gcode` | U1: the end-unload list, with `FORCE=1` because the print is already running |
+| `src/printer/ams_backend_snapmaker_device_actions.cpp#standing_print_gcode` | U1: the end-unload list, with `FORCE=1` because the print is already running |
 | `include/standing_print_options.h` | `render_standing_gcode`, `standing_options_record`, `standing_options_sender`, `announce_screen_start`, `ScreenStartLedger` |
 | `src/printer/standing_print_options_controller.cpp` | Keeps the record current, registers `notify_history_changed`, the app fallback send, the presence heartbeat |
 | `include/moonraker_db_item.h` | `post_item_if_changed()` |
@@ -828,6 +828,7 @@ Who already switches the active spool (source survey, 2026-10-20):
 | AD5X IFS | no; its `manages_active_spool()` keeps Spoolman writes to explicit edits | Backend |
 | Happy Hare, spoolman mode off | no | Helix |
 | U1 with paxx SpoolLink | yes, on extruder change | Printer (stay out) |
+| Any system whose `lane_status` or `lane_tags` object reports `switches_active_spool: true` | yes, as the feeding lane changes | Printer (stay out) |
 | `T<n>` macros that call `SET_ACTIVE_SPOOL` (some INDX and klipper-toolchanger configs) | yes | Macros |
 | U1 stock, CFS, ACE, toolchanger macros without `SET_ACTIVE_SPOOL` | no | Helix |
 
@@ -843,14 +844,15 @@ Who already switches the active spool (source survey, 2026-10-20):
 | `src/ui/print/ui_panel_history_list.cpp#fetch_spool_usage` | History detail's Spools lines |
 
 **Records.** The app writes `helix-screen` / `filament_spools` = `{"version": 1,
-"manages_active_spool", "printer_switches_active_spool", "macros_set_active_spool", "signals":
+"manages_active_spool", "printer_switches_active_spool", "macros_set_active_spool",
+"component_switches_active_spool", "signals":
 [{"object", "path", "values": {"<key>": {"tool", "lane", "spool_id" (null = unlinked),
 "grams_per_mm"?}}}]}`, so the plugin learns no backend. Signals come from each backend's
 `feed_slot_signals()` (slot -> `get_slot_info()` spool, `mapped_tool`, density from the
 material) and, on a printer with more than one tool, `toolhead.extruder` with each tool's
 extruder (an extruder two tools share is left out). The first signal whose value maps wins.
 `manages_active_spool` is any backend's `manages_active_spool()`; `printer_switches_active_spool`
-is `printer_switches_active_spool(hw)`; `macros_set_active_spool` is any `T<n>` macro whose
+is `printer_switches_active_spool_now()`; `macros_set_active_spool` is any `T<n>` macro whose
 template switches the spool (`MacroParamCache::sets_active_spool`). Only the
 `fallback_sender_role` Sender writes it, only when it has a signal, through
 `post_item_if_changed`; it is rewritten when the plugin probe answers or the plugin is found
@@ -894,22 +896,30 @@ stored record, the live ledger (`status: "in_progress"`) of the job printing, or
   after an uncounted job starts fresh.
 
 **Decisions.**
-- `active_spool_owner(spoolman, manages, printer_switches, macros)`: NoSpoolman, Backend,
-  Printer, Macros or Helix. `printer_switches_active_spool(hw)` is the one place that knows
-  SpoolLink (`PrinterDiscovery::has_spoollink()`: a `spoollink` object or `[spoollink]`
-  section). Pinned by `cases.json` `ownership`.
+- `active_spool_owner(spoolman, manages, printer_switches, macros, component_switches)`:
+  NoSpoolman, Printer (a component reports it), Backend, Printer (SpoolLink), Macros or Helix,
+  first match. `printer_switches_active_spool(hw, component_switches)`
+  is the one place that knows what switches: SpoolLink (`PrinterDiscovery::has_spoollink()`: a
+  `spoollink` object or `[spoollink]` section), or a `lane_status` or `lane_tags <name>` object
+  reporting `switches_active_spool: true` (Lane Status Spec §6.3). The live value is
+  `IActiveSpoolSwitcherReport::component_switches_active_spool()`: false until reported, kept over a frame
+  without the key and across a lost connection, forgotten when a discovery no longer lists the
+  object, and a change republishes `filament_spools`.
+  `printer_switches_active_spool_now()` gathers both inputs. Pinned by `cases.json` `ownership`.
 - **Automatic switches** (the plugin, the app fallback, `AmsState::sync_current_loaded_from_backend`
   on a lane load, both AmsPanel posts) act only for Helix (`helix_sets_active_spool`).
 - **Explicit edits** have their own rule, `app_sets_spool_on_edit(owner, backend_sets_on_link)`,
   because a switcher that acts on a load or a tool change never sees a link edit: Helix and
   Macros set; Backend sets unless the firmware sets it itself on a link (AFC,
   `sets_active_spool_on_link()`), so the app sets it for Happy Hare, AD5X and INDX; Printer
-  (SpoolLink) and NoSpoolman leave it. `commit_slot_edit` sets only for the loaded lane, and
+  and NoSpoolman leave it. `commit_slot_edit` sets only for the loaded lane, and
   the lane editor never posts a newly created spool itself. The external spool sets or clears
   only while it is what feeds (`AmsState::external_spool_feeds`: no filament system, a backend's
   bypass engaged, or no lane loaded). An unlink, of a lane or of the external spool, clears the
-  active spool whoever switches spools (no firmware drops a link Moonraker holds), but only
-  while it is still the spool unlinked (`AmsState::clear_active_spool_if`).
+  active spool even where SpoolLink or a backend switches (no firmware drops a link Moonraker
+  holds), but only while it is still the spool unlinked (`AmsState::clear_active_spool_if`).
+  Where an object reports `switches_active_spool: true`, the app clears nothing: that
+  component does.
 - `spool_switch` / `decide_spool_switch(feed, active, mapped)`: set a linked feed's spool; an
   unlinked feed clears only a spool the map links elsewhere. Pinned by `cases.json` `switch`.
 - `signal_key` / `feed_signal_key`: integer (or integral float) as digits, non-empty string as
@@ -1271,7 +1281,8 @@ vendor, so the app never stops polling for a vendor the plugin cannot serve. Tra
 | `moonraker-plugin/helix_vendor_ad5x.py` | `vendor_ad5x`: stats `Adventurer5M.json` in the config root each second and on its `filelist_changed`, reads it only when the stat moved, and pushes it only when it parses as JSON |
 | `moonraker-plugin/helix_vendor_ace.py` | `vendor_ace`: calls the bridge's own endpoint handlers in-process (`find_endpoint`, both the pre-0.9 and the 0.9+ endpoint registry); reads nothing until klippy ready has shown the bridge is the source, and nothing while Moonraker has no websocket client |
 | `include/vendor_state_push.h`, `src/printer/vendor_state_push.cpp` | App side, vendor-free: `vendor_state_source()`, `vendor_state_payload()`, `VendorStateTracker`, `current_plugin_feature()`, `subscribe_vendor_state()`, `kVendorPushBackstop` |
-| `src/printer/ams_backend_ad5x_ifs.cpp` | `#refresh_vendor_push`, `#on_vendor_state`, `#apply_json_content`, `#should_poll_json` |
+| `src/printer/ams_backend_ad5x_ifs_status.cpp` | `#refresh_vendor_push`, `#on_vendor_state`, `#should_poll_json` |
+| `src/printer/ams_backend_ad5x_ifs_files.cpp` | `#apply_json_content` |
 | `src/printer/ams_backend_ace.cpp` | `#refresh_vendor_push`, `#on_vendor_state`, `#apply_rest_status`, `#apply_rest_slots`, `#note_rest_status_failure`, `#rest_data_poll_due` |
 
 **Wire.** `notify_helix_vendor_state`, params `[{"vendor": ..., "payload": ...}]` (the
@@ -1364,6 +1375,46 @@ reports it ready and answers `state: "nothing"`.
 
 **Testing.** `pytest moonraker-plugin/tests/test_strip_phase_tracking.py
 moonraker-plugin/tests/test_helix_signal_migration.py`.
+
+---
+
+## Klipper Companions (`klipper_companions` v1)
+
+Features that need code inside Klipper (`pa_gauge`, `lane_pa`) ship a klippy extras module under
+`moonraker-plugin/klippy/`. `moonraker-plugin/helix_companions.py#CompanionManager` installs it when the
+feature is on and the printer has the hardware, running as Moonraker's user, at Klippy started
+and ready and when a feature switch changes.
+
+| Written | What |
+|---|---|
+| `<klipper>/klippy/extras/helix_*.py` | a copy of each module file |
+| `<config>/helix_companions/<name>.cfg` | the section that loads it |
+| `<config>/helix_companions/.links.json` | the paths of the module files, for the uninstall and for older versions |
+| `printer.cfg` | `[include helix_companions/*.cfg]`, with a backup; never under firmware management |
+
+**Copies, never links into the install folder.** Klipper refuses to start on a section whose
+module is missing. HelixScreen 1.1 ships no `klippy/` folder, so installing it over 1.2 would
+leave links dangling, and so would moving or deleting the install folder. A copy keeps loading.
+Without the 1.2 app it does nothing: `helix_lane_pa` applies only rows it was sent since Klipper
+started, and `helix_pa_gauge` runs only on its commands.
+
+- **Update.** A copy that differs from the shipped file is replaced, and a Klipper restart is
+  offered. A link left by 1.2.0-beta.2 to beta.6 is replaced by a copy at the first sync after
+  the update, once Moonraker runs the new plugin; the bytes on disk stay the same, so no restart
+  is asked for.
+- **Module not in this plugin folder** (Moonraker still runs the old code after a downgrade):
+  installed copies stay; a section whose module is gone is removed.
+- **Recovery.** Klippy in `error` on one of our modules, absent (`not a valid config section`)
+  or not importable (`No module named`): the module is copied again and Klipper restarted.
+- **Uninstall.** `install.sh --uninstall` and `--uninstall-auto` remove the include, the
+  `helix_companions` directory and every path in `<config>/helix_companions/.links.json`. A HelixScreen 1.1 uninstall
+  does not know the companions and leaves the working copies behind.
+
+`helix_print.py` in Moonraker's components stays a link. Moonraker loads it as an optional
+component: a dangling one is logged as failed and Moonraker starts without it. Its sibling
+modules are loaded from the link's target, never placed in Moonraker's tree.
+
+**Testing.** `pytest moonraker-plugin/tests/test_helix_companions.py`.
 
 ---
 

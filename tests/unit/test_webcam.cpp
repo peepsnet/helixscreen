@@ -9,7 +9,6 @@
 #include "../../lvgl/lvgl.h"
 #include "../test_helpers/loopback_http_server.h"
 #include "../ui_test_utils.h"
-#include "host_identity.h"
 #include "system/platform_tls.h"
 #include "webcam_selection.h"
 
@@ -593,4 +592,18 @@ TEST_CASE("resolve_webcam_url resolves a relative URL against the HTTP base", "[
         CAPTURE(row.base, row.url);
         CHECK(resolve_with_base(row.base, row.url) == row.resolved);
     }
+}
+
+TEST_CASE("label scan source: a scanner wins; only the default camera moves the bed",
+          "[webcam][camera][scan]") {
+    const std::vector<WebcamInfo> cams = {mjpeg("Nozzle", "/nozzle/"), mjpeg("Bed", "/bed/")};
+    using Kind = ScanSource::Kind;
+    CHECK(pick_scan_source(true, "Bed", cams).kind == Kind::Scanner);
+    CHECK(pick_scan_source(false, "", {down(cams[0])}).kind == Kind::None);
+    const ScanSource auto_cam = pick_scan_source(false, "", cams);
+    CHECK(std::tie(auto_cam.kind, auto_cam.camera, auto_cam.move_bed) ==
+          std::tuple(Kind::Camera, "Nozzle", true));
+    const ScanSource other = pick_scan_source(false, "Bed", cams);
+    CHECK(std::tie(other.kind, other.camera, other.move_bed) ==
+          std::tuple(Kind::Camera, "Bed", false));
 }

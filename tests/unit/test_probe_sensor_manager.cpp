@@ -1,15 +1,7 @@
 // Copyright (C) 2025-2026 356C LLC
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/**
- * @file test_probe_sensor_manager.cpp
- * @brief ProbeSensorManager on the SensorManager base: discovery from objects and
- *        config sections, the single-probe Z_PROBE default, status parsing, the
- *        per-type subscriptions, the z_offset seed and the persisted settings shape.
- */
-
 #include "../lvgl_test_fixture.h"
-#include "../test_helpers/golden_json.h"
 #include "../test_helpers/sensor_manager_test_access.h"
 #include "config.h"
 #include "core/update_queue.h"
@@ -19,8 +11,6 @@
 #include "printer_state.h"
 #include "probe_sensor_manager.h"
 #include "probe_sensor_types.h"
-
-#include <spdlog/spdlog.h>
 
 #include <cmath>
 #include <optional>
@@ -180,6 +170,7 @@ TEST_CASE_METHOD(ProbeSensorTestFixture, "ProbeSensorManager - discovery", "[pro
          {{"probe_eddy_current btt", "btt", T::EDDY_CURRENT}},
          R::Z_PROBE},
         {{"cartographer"}, {{"cartographer", "cartographer", T::CARTOGRAPHER}}, R::Z_PROBE},
+        {{"probe_eddy_ng btt", "probe"}, {{"probe_eddy_ng btt", "btt", T::EDDY_NG}}, R::Z_PROBE},
         {{"beacon"}, {{"beacon", "beacon", T::BEACON}}, R::Z_PROBE},
         {{"bltouch", "smart_effector", "probe_eddy_current scanner"},
          {{"bltouch", "bltouch", T::BLTOUCH},
@@ -261,10 +252,10 @@ TEST_CASE_METHOD(ProbeSensorTestFixture,
         {"a published zero is known", {}, {{{"z_offset", 0.0f}}}, 0.0f, true, 0.0f, false},
         {"a null offset keeps the configured one",
          seeded,
-         {{{"last_z_result", 0.1f}, {"z_offset", nullptr}}},
+         {{{"last_probe_position", {1.0, 2.0, 0.5}}, {"z_offset", nullptr}}},
          -0.25f,
          true,
-         0.1f,
+         0.25f,
          false},
         // Creality K1's Z_OFFSET_APPLY_PROBE moves it live, without a restart.
         {"a live offset wins", seeded, {{{"z_offset", -0.5f}}}, -0.5f, true, 0.0f, false},
@@ -564,8 +555,10 @@ TEST_CASE_METHOD(ProbeSensorTestFixture, "ProbeSensorManager - extra_subscriptio
     const auto subs_of = [&](const std::vector<std::string>& objects) {
         return mgr().extra_subscriptions(discovery_of(objects));
     };
-    const json full = json::array({"last_query", "last_z_result", "z_offset", "name"});
-    const json no_query = json::array({"last_z_result", "z_offset", "name"});
+    const json full =
+        json::array({"last_query", "last_probe_position", "last_z_result", "z_offset", "name"});
+    json no_query = full;
+    no_query.erase(0); // last_query
 
     CHECK(subs_of({"bltouch"}) == json{{"bltouch", full}});
     CHECK(subs_of({"beacon"}) == json{{"beacon", no_query}});

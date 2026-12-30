@@ -22,13 +22,18 @@
 #include <string>
 
 #include "../catch_amalgamated.hpp"
-#include "hv/json.hpp"
 
 using namespace helix;
 using helix::ui::FirstLayerCoachOverlay;
 using nlohmann::json;
 
 namespace {
+
+void marker_line(FirstLayerCoachOverlay& overlay, const char* kind, int n) {
+    overlay.on_gcode_line_for_test(std::string("echo: helix_coach:") + kind + "=" +
+                                   std::to_string(n) + "/6");
+    helix::ui::UpdateQueue::instance().drain();
+}
 
 struct CoachFixture : LVGLTestFixture {
     MoonrakerClientMock client;
@@ -67,22 +72,12 @@ struct CoachFixture : LVGLTestFixture {
         status({{"print_stats",
                  {{"state", "printing"}, {"filename", helix::coach::upload_filename()}}}});
     }
-    /// A strip marker arrives, and nothing else yet.
-    void marker(int n) {
-        overlay.on_gcode_line_for_test("echo: helix_coach:strip=" + std::to_string(n) + "/6");
-        helix::ui::UpdateQueue::instance().drain();
-    }
-    /// The strip starts extruding.
-    void starts(int n) {
-        overlay.on_gcode_line_for_test("echo: helix_coach:print=" + std::to_string(n) + "/6");
-        helix::ui::UpdateQueue::instance().drain();
-    }
     /// A strip marker arrives, the printer's report of what it was sent
     /// follows, and the strip starts.
     void strip(int n) {
-        marker(n);
+        marker_line(overlay, "strip", n);
         report_offset(overlay.session_for_test().asked_microns() / 1000.0);
-        starts(n);
+        marker_line(overlay, "print", n);
     }
     static std::string shown(const char* name) {
         return lv_subject_get_string(lv_xml_get_subject(nullptr, name));
@@ -110,6 +105,7 @@ TEST_CASE_METHOD(CoachFixture, "the coach refuses to start until the printer rep
     CHECK(shown_int("flc_can_start") == 1);
     CHECK(shown("flc_error").empty());
     CHECK(shown("flc_offset_text") == "-0.120mm");
+    CHECK(shown("flc_steps_text").find("0.025") != std::string::npos);
     // The missing-module refusal names the line to add.
     CHECK(
         FirstLayerCoachOverlay::refusal_text(helix::coach::Refusal::NoRespond).find("[respond]") !=
@@ -128,12 +124,12 @@ TEST_CASE_METHOD(CoachFixture,
     strip(2);
     CHECK(client.last_send_script().rfind("SET_GCODE_OFFSET Z_ADJUST=-0.050", 0) == 0);
     CHECK(shown("flc_next_text").find("0.05 lower") != std::string::npos);
-    marker(3); // strip 2 has ended; strip 3 is still to start
+    marker_line(overlay, "strip", 3); // strip 2 has ended; strip 3 is still to start
     CHECK(client.last_send_script().rfind("SET_GCODE_OFFSET Z_ADJUST=-0.050", 0) == 0);
     report_offset(-0.100);
     CHECK(shown_int("flc_strip_state_1") == FirstLayerCoachOverlay::Printing);
     CHECK(shown_int("flc_strip_state_2") == FirstLayerCoachOverlay::Planned);
-    starts(3);
+    marker_line(overlay, "print", 3);
     CHECK(shown_int("flc_strip_state_1") == FirstLayerCoachOverlay::Printed);
     CHECK(shown_int("flc_strip_state_2") == FirstLayerCoachOverlay::Printing);
 
@@ -143,8 +139,9 @@ TEST_CASE_METHOD(CoachFixture,
     const std::string after_back_off = client.last_send_script();
     strip(4);
     CHECK(client.last_send_script() == after_back_off);
+    overlay.left_for_test(); // strip 4 is not rejected for that
+    CHECK_FALSE(overlay.session_for_test().strips()[3].backed_off);
 
-    // The print ends: the start goes back on, and the walk opens on strip 1.
     status({{"print_stats", {{"state", "complete"}}}});
     REQUIRE(overlay.stage() == FirstLayerCoachOverlay::JUDGE);
     CHECK(client.last_send_script().rfind("SET_GCODE_OFFSET Z_ADJUST=0.050", 0) == 0);
@@ -158,6 +155,10 @@ TEST_CASE_METHOD(CoachFixture,
     overlay.pick_for_test();
     CHECK(overlay.stage() == FirstLayerCoachOverlay::JUDGE);
 
+    using helix::usage::Action;
+    const uint32_t shown_before = helix::usage::pending(Action::CoachResultShown);
+    auto& history = helix::calibration::CalibrationHistory::instance();
+    history.clear();
     overlay.judge_step_for_test(-1);
     CHECK(shown_int("flc_judge_candidate") == 1);
     overlay.pick_for_test();
@@ -166,44 +167,9 @@ TEST_CASE_METHOD(CoachFixture,
     CHECK(shown("flc_result_offset") == "-0.050mm");
     // A coarse pass with an inner strip picked offers the fine pass.
     CHECK(shown_int("flc_can_refine") == 1);
-}
-
-TEST_CASE_METHOD(CoachFixture, "a coach run judged to a result counts as a shown result once",
-                 "[first_layer_coach][flc_overlay][feature_actions]") {
-    using helix::usage::Action;
-    const uint32_t before = helix::usage::pending(Action::CoachResultShown);
-    report_offset(0.0);
-    overlay.start_run_for_test(helix::coach::pass_for(helix::coach::Answer::TooHigh, 0.2f), 0);
-    printing();
-    for (int n = 1; n <= 6; ++n) {
-        strip(n);
-    }
-    status({{"print_stats", {{"state", "complete"}}}});
-    REQUIRE(overlay.stage() == FirstLayerCoachOverlay::JUDGE);
-    CHECK(helix::usage::pending(Action::CoachResultShown) == before);
-
-    auto& history = helix::calibration::CalibrationHistory::instance();
-    history.clear();
-    overlay.pick_for_test();
-    REQUIRE(overlay.stage() == FirstLayerCoachOverlay::RESULT);
-    CHECK(helix::usage::pending(Action::CoachResultShown) == before + 1);
+    CHECK(helix::usage::pending(Action::CoachResultShown) == shown_before + 1);
     CHECK(history.entry("first_layer_coach") != nullptr);
     history.clear();
-}
-
-TEST_CASE_METHOD(CoachFixture, "leaving the coach mid-print holds the start height",
-                 "[first_layer_coach][flc_overlay]") {
-    report_offset(0.0);
-    overlay.start_run_for_test(helix::coach::pass_for(helix::coach::Answer::TooHigh, 0.2f), 0);
-    printing();
-    strip(1);
-    strip(2);
-    strip(3);
-    overlay.left_for_test();
-    CHECK(client.last_send_script().rfind("SET_GCODE_OFFSET Z_ADJUST=0.100", 0) == 0);
-    const std::string held = client.last_send_script();
-    strip(4);
-    CHECK(client.last_send_script() == held);
 }
 
 namespace {
@@ -245,25 +211,6 @@ struct ShownCoachFixture : LVGLUITestFixture {
 
 } // namespace
 
-TEST_CASE_METHOD(ShownCoachFixture,
-                 "Back from the judging discards when the coach was already on top",
-                 "[first_layer_coach][flc_overlay]") {
-    REQUIRE(overlay.show(lv_screen_active()));
-    settle();
-    overlay.start_run_for_test(helix::coach::pass_for(helix::coach::Answer::TooHigh, 0.2f), 0);
-    status(
-        {{"print_stats", {{"state", "printing"}, {"filename", helix::coach::upload_filename()}}}});
-    overlay.on_gcode_line_for_test("echo: helix_coach:strip=1/6");
-    status({{"print_stats", {{"state", "complete"}}}});
-    REQUIRE(overlay.stage() == FirstLayerCoachOverlay::JUDGE);
-    // No Print Status ever buried the coach: each raise found it on top.
-    REQUIRE(helix::nav::is_on_top(overlay.get_root()));
-
-    NavigationManager::instance().go_back();
-    settle();
-    CHECK(overlay.stage() == FirstLayerCoachOverlay::SETUP);
-}
-
 TEST_CASE_METHOD(CoachFixture,
                  "the coach hears only what the printer reports, not the step it expects",
                  "[first_layer_coach][flc_overlay]") {
@@ -271,7 +218,8 @@ TEST_CASE_METHOD(CoachFixture,
     overlay.start_run_for_test(helix::coach::pass_for(helix::coach::Answer::TooHigh, 0.2f), 0);
     printing();
     strip(1);
-    marker(2); // sends -0.050; the printer's report of it is still on its way
+    marker_line(overlay, "strip",
+                2); // sends -0.050; the printer's report of it is still on its way
     REQUIRE(client.last_send_script().rfind("SET_GCODE_OFFSET Z_ADJUST=-0.050", 0) == 0);
 
     SECTION("a tap racing the report keeps the run's own record") {
@@ -284,7 +232,7 @@ TEST_CASE_METHOD(CoachFixture,
         CHECK(overlay.session_for_test().asked_microns() == 50);
     }
     SECTION("a send the printer never reports is not recorded as printed") {
-        starts(2);
+        marker_line(overlay, "print", 2);
         status({{"print_stats", {{"state", "complete"}}}});
         REQUIRE(overlay.stage() == FirstLayerCoachOverlay::JUDGE);
         CHECK(overlay.session_for_test().strips()[1].printed_microns == 0);
@@ -308,7 +256,6 @@ TEST_CASE_METHOD(ShownCoachFixture,
     REQUIRE(helix::nav::is_in_stack(overlay.get_root())); // the stack still holds it
     CHECK_FALSE(overlay.raise_to_top(0));                 // the last retry: give up
     CHECK_FALSE(overlay.raise_in_progress());
-    settle();
 }
 
 TEST_CASE_METHOD(
@@ -320,7 +267,7 @@ TEST_CASE_METHOD(
     printing();
     strip(1);
     strip(2);
-    marker(3); // asks for -0.100; the printer still reports -0.050
+    marker_line(overlay, "strip", 3); // asks for -0.100; the printer still reports -0.050
     CHECK(shown("flc_now_offset") == "-0.050mm");
 
     overlay.check_confirmation_for_test(10000);
@@ -334,6 +281,19 @@ TEST_CASE_METHOD(
     CHECK(shown("flc_now_offset") == "-0.100mm");
     overlay.check_confirmation_for_test(13500);
     CHECK(shown_int("flc_unconfirmed") == 0);
+
+    marker_line(overlay, "print", 3);
+    overlay.left_for_test();
+    CHECK(client.last_send_script().rfind("SET_GCODE_OFFSET Z_ADJUST=0.100", 0) == 0);
+    const std::string left_at = client.last_send_script();
+    strip(4);
+    CHECK(client.last_send_script() == left_at);
+    CHECK(shown_int("flc_can_lower") == 1);
+    overlay.nudge_for_test(1);
+    CHECK(client.last_send_script().rfind("SET_GCODE_OFFSET Z_ADJUST=0.010", 0) == 0);
+    report_offset(0.010); // the strip's row on the map follows the report
+    CHECK(shown("flc_strip_offset_3").find("0.010") != std::string::npos);
+    CHECK(shown("flc_strip_offset_5").find("0.010") != std::string::npos); // still to print
 }
 
 TEST_CASE_METHOD(ShownCoachFixture, "a tap on a strip in the judging map judges that strip",
@@ -350,11 +310,10 @@ TEST_CASE_METHOD(ShownCoachFixture, "a tap on a strip in the judging map judges 
     CHECK_FALSE(lv_obj_is_clickable(running));
 
     for (int n = 1; n <= 6; ++n) {
-        const std::string of = std::to_string(n) + "/6";
-        overlay.on_gcode_line_for_test("echo: helix_coach:strip=" + of);
+        marker_line(overlay, "strip", n);
         const double mm = overlay.session_for_test().asked_microns() / 1000.0;
         status({{"gcode_move", {{"homing_origin", {0.0, 0.0, mm, 0.0}}}}});
-        overlay.on_gcode_line_for_test("echo: helix_coach:print=" + of);
+        marker_line(overlay, "print", n);
     }
     status({{"print_stats", {{"state", "complete"}}}});
     REQUIRE(overlay.stage() == FirstLayerCoachOverlay::JUDGE);
@@ -374,4 +333,15 @@ TEST_CASE_METHOD(ShownCoachFixture, "a tap on a strip in the judging map judges 
     CHECK_FALSE(lv_obj_is_clickable(row));
     overlay.judge_strip_for_test(0);
     CHECK(overlay.judged_for_test() == 3);
+    // Back from a judging discards, with the coach already on top.
+    overlay.start_run_for_test(helix::coach::pass_for(helix::coach::Answer::TooHigh, 0.2f), 0);
+    status(
+        {{"print_stats", {{"state", "printing"}, {"filename", helix::coach::upload_filename()}}}});
+    overlay.on_gcode_line_for_test("echo: helix_coach:strip=1/6");
+    status({{"print_stats", {{"state", "complete"}}}});
+    REQUIRE(overlay.stage() == FirstLayerCoachOverlay::JUDGE);
+    REQUIRE(helix::nav::is_on_top(overlay.get_root()));
+    NavigationManager::instance().go_back();
+    settle();
+    CHECK(overlay.stage() == FirstLayerCoachOverlay::SETUP);
 }

@@ -177,6 +177,11 @@ class AmsEditOverlay : public OverlayBase {
     bool show_for_slot(lv_obj_t* parent, int slot_index, const SlotInfo& initial_info,
                        IMoonrakerAPI* api, bool open_on_picker = false);
 
+    /// The open place's slot (lane index, kExternalSpoolSlot or kSpoolTargetSlot).
+    [[nodiscard]] int place_slot() const {
+        return place_.slot_index;
+    }
+
     /// The open place's name.
     [[nodiscard]] const std::string& place_label() const {
         return place_.label;
@@ -388,6 +393,8 @@ class AmsEditOverlay : public OverlayBase {
     /// The Translucent checkbox on the color page: staged like a color pick,
     /// committed by Save.
     void handle_translucent(bool on);
+    /// A color chip tapped: its colors, mode, translucency and record go into the draft.
+    void handle_color_chip(int index);
     int selected_seg_ = 0;
 
     // Identity dropdowns
@@ -682,10 +689,22 @@ class AmsEditOverlay : public OverlayBase {
         bool draft_translucent = false;
         int translucent = 0;
         int color_mode = 0;
+        int chosen_filament_id = 0;
     };
     std::optional<ColorDraftSnapshot> color_snapshot_;
     bool color_page_confirmed_ = false;
     void restore_color_draft();
+    /// The color page's chips: the Spoolman records of the picked product, one per color
+    /// ("Clear", "Galaxy Black"). Empty without Spoolman or a product it has records for.
+    std::vector<spoolman::ColorChoice> color_choices_;
+    helix::Subject color_chip_count_subject_{};    ///< chips shown ("ams_edit_color_chip_count")
+    helix::Subject color_chip_selected_subject_{}; ///< the lit chip, -1 none
+    /// Every Spoolman filament record, fetched once per editor session for the chips.
+    std::optional<std::vector<FilamentInfo>> filament_cache_;
+    uint64_t color_choices_request_ =
+        0; ///< bumped per load; a late reply for an older one is dropped
+    void load_color_choices();
+    void show_color_choices(std::vector<spoolman::ColorChoice> choices);
     bool brand_panel_open_ = false;
     bool brand_panel_confirmed_ = false;
     helix::Subject pick_no_detail_subject_{}; ///< always empty: a pick row with no detail

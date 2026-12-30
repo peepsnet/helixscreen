@@ -19,6 +19,7 @@ enum class PowerTarget : int { Ask = 0, Printer = 1, Screen = 2 };
  *
  * Owns all safety-related LVGL subjects and persistence:
  * - estop_require_confirmation (0/1)
+ * - estop_always_visible (0/1)
  * - cancel_escalation_enabled (0/1)
  * - cancel_escalation_timeout (dropdown index 0-3 -> 15/30/60/120s)
  * - macro_require_confirmation (0/1)
@@ -54,6 +55,14 @@ class SafetySettingsManager {
     }
     void set_estop_require_confirmation(bool require) {
         settings_.set(Key::EstopConfirm, require);
+    }
+
+    /** @brief Whether the E-Stop stays up while no job holds the machine */
+    bool get_estop_always_visible() const {
+        return settings_.get_bool(Key::EstopAlways);
+    }
+    void set_estop_always_visible(bool always) {
+        settings_.set(Key::EstopAlways, always);
     }
 
     bool get_cancel_escalation_enabled() const {
@@ -109,6 +118,20 @@ class SafetySettingsManager {
         settings_.set(Key::PowerConfirm, require);
     }
 
+    /** @brief Whether a test print (cube, ring, tower) says how it prints and asks first */
+    bool get_test_print_require_confirmation() const {
+        return settings_.get_bool(Key::TestPrintConfirm);
+    }
+    void set_test_print_require_confirmation(bool require) {
+        settings_.set(Key::TestPrintConfirm, require);
+    }
+    /** @brief Take the printer's own default, unless the user has chosen */
+    void default_test_print_require_confirmation(bool require) {
+        if (!settings_.stored(Key::TestPrintConfirm)) {
+            settings_.show_default(Key::TestPrintConfirm, require ? 1 : 0);
+        }
+    }
+
     /** @brief Remote-screen power target for the Advanced Shutdown and Reboot rows */
     PowerTarget get_power_target() const {
         return static_cast<PowerTarget>(settings_.get(Key::PowerTarget));
@@ -129,6 +152,16 @@ class SafetySettingsManager {
     /** @brief E-Stop confirmation subject (integer: 0=immediate, 1=require confirm) */
     lv_subject_t* subject_estop_require_confirmation() {
         return settings_.subject(Key::EstopConfirm);
+    }
+
+    /** @brief Always-show-E-Stop subject (integer: 0=only while a job runs, 1=always) */
+    lv_subject_t* subject_estop_always_visible() {
+        return settings_.subject(Key::EstopAlways);
+    }
+
+    /// Death signal for every subject above, for observers outside this manager.
+    [[nodiscard]] SubjectLifetime get_subjects_lifetime() const {
+        return subjects_.get_subjects_lifetime();
     }
 
     /** @brief Cancel escalation enabled subject (integer: 0=disabled, 1=enabled) */
@@ -154,6 +187,11 @@ class SafetySettingsManager {
     /** @brief Tool-change confirmation subject (integer: 0=change immediately, 1=confirm) */
     lv_subject_t* subject_tool_change_require_confirmation() {
         return settings_.subject(Key::ToolChangeConfirm);
+    }
+
+    /** @brief Test-print confirmation subject (integer: 0=print at once, 1=confirm) */
+    lv_subject_t* subject_test_print_require_confirmation() {
+        return settings_.subject(Key::TestPrintConfirm);
     }
 
     /** @brief Motors-off confirmation subject (integer: 0=disable at once, 1=confirm) */
@@ -182,6 +220,7 @@ class SafetySettingsManager {
 
     enum class Key : uint8_t {
         EstopConfirm,
+        EstopAlways,
         CancelEscalation,
         MacroConfirm,
         AllowColdExtrude,
@@ -189,6 +228,7 @@ class SafetySettingsManager {
         MotorsOffConfirm,
         PowerConfirm,
         PowerTarget,
+        TestPrintConfirm,
         COUNT
     };
 

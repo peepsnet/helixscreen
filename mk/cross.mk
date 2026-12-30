@@ -685,9 +685,19 @@ endif
 # on the wrong word, and on freed memory once the library drops it - glibc's
 # "malloc(): unsorted double linked list corrupted" (#1732). Carrying our own
 # libstdc++ makes the inlined code and the library one build.
-ifneq ($(filter pi32 pi32-fbdev pi32-both,$(PLATFORM_TARGET)),)
+#
+# The 64-bit build carries its own for a GPU driver's sake. ARM's libmali has an old
+# libstdc++ built in, whose locale facet ids are unique symbols: the loader merges them with
+# those of a shared libstdc++.so.6. Once that one has set up its locale, the driver files its
+# facets under numbers past the end of its smaller table and aborts in its constructor with
+# "free(): invalid pointer". RTLD_LOCAL and RTLD_DEEPBIND do not keep unique symbols apart.
+ifneq ($(filter pi pi-fbdev pi-both pi32 pi32-fbdev pi32-both,$(PLATFORM_TARGET)),)
     TARGET_LDFLAGS += -static-libstdc++ -static-libgcc
 endif
+
+# What helix-splash and helix-watchdog link with. They open libdrm and never a GPU driver, so
+# on the 64-bit Pi they use the system's libstdc++: a copy in each costs the package 390 KB.
+COMPANION_LDFLAGS = $(if $(filter pi pi-fbdev pi-both,$(PLATFORM_TARGET)),$(filter-out -static-libstdc++ -static-libgcc,$(TARGET_LDFLAGS)),$(TARGET_LDFLAGS))
 
 # The Pi and x86 targets drop unreferenced code and data at link time, as every
 # embedded target above does: each function and object gets its own section and
@@ -1552,7 +1562,8 @@ DEPLOY_TAR_EXCLUDES += --exclude='ui_xml/translations/*.xml'
 # The staged dev-feature build scripts/lab-farm.sh runs beside an install (#1910):
 # build/lab/<LAB_PLATFORM>.tar holding bin/helix-screen, helix-splash, helix-launcher.sh,
 # .build-features and .lab-platform (the name the runner checks: ad5m and cc1 share a build
-# dir), the asset dirs with the deploy excludes, and the prerendered images. It carries no
+# dir), the asset dirs with the deploy excludes, the prerendered images, and the one test
+# gcode lab-farm.sh --perf prints. It carries no
 # helix-watchdog, no platform/hooks.sh and no moonraker-plugin: the staged launcher then arms
 # no rollback guard and runs no platform start hook, and the app's plugin self-heal finds no
 # install.sh to point Moonraker's plugin link at the stage with. It does not compile; build first with
@@ -1581,7 +1592,8 @@ lab-payload:
 	@for d in prerendered printers/prerendered; do \
 		if [ -d build/assets/images/$$d ]; then mkdir -p $(LAB_STAGE_TMP)/assets/images/$$d && cp build/assets/images/$$d/*.bin $(LAB_STAGE_TMP)/assets/images/$$d/ 2>/dev/null; fi; \
 	done; true
-	@tar -cf $(LAB_PAYLOAD) -C $(LAB_STAGE_TMP) bin $(LAB_ASSET_DIRS)
+	@mkdir -p $(LAB_STAGE_TMP)/assets/test_gcodes && cp assets/test_gcodes/3DBenchy.gcode $(LAB_STAGE_TMP)/assets/test_gcodes/
+	@tar -cf $(LAB_PAYLOAD) -C $(LAB_STAGE_TMP) bin $(LAB_ASSET_DIRS) $(if $(filter assets,$(LAB_ASSET_DIRS)),,assets)
 	@rm -rf $(LAB_STAGE_TMP)
 	@echo "$(GREEN)✓ $(LAB_PAYLOAD) from $(LAB_BIN_DIR)$(RESET)"
 
@@ -2619,27 +2631,12 @@ RELEASE_ASSETS := $(filter-out $(RELEASE_ASSETS_EXCLUDE),$(RELEASE_ASSETS_ALL))
 # RELEASE_ASSETS dir loop only copies directories, so any loose file must be
 # listed here explicitly. filaments.json is the unified filament catalog,
 # loaded on demand by FilamentCatalog (src/printer/filament_catalog.cpp).
-# (mdi-icon-metadata.json.gz is intentionally NOT shipped — dev-only
-# icon-search tooling, see release-clean-assets below.)
+# (mdi-icon-metadata.json.gz is intentionally NOT shipped: dev-only icon-search tooling.)
 RELEASE_ASSET_FILES := assets/filaments.json
 
-# Clean up release assets: remove files that are compiled into the binary or dev-only
-# .c font files are compiled into the binary at build time
-# .ttf/.otf source fonts are only used by font regen scripts, not at runtime (~35 MB savings)
-# .icns is a macOS icon format, not used on embedded targets
-# mdi-icon-metadata is dev-only (icon search tooling)
-# .clang-format is dev-only
+# Drop what the platform never loads: the "unshipped_assets" of assets/config/platforms.json
+# (font sources, icon tooling, artwork sources, test fixtures) and what its panel cannot use.
 define release-clean-assets
-	@find $(1)/assets/fonts -name '*.c' -delete 2>/dev/null || true
-	@find $(1)/assets/fonts -name '*.ttf' -delete 2>/dev/null || true
-	@find $(1)/assets/fonts -name '*.otf' -delete 2>/dev/null || true
-	@find $(1)/assets/fonts -name '.clang-format' -delete 2>/dev/null || true
-	@find $(1)/assets -name '*.icns' -delete 2>/dev/null || true
-	@find $(1)/assets -name 'mdi-icon-metadata.json.gz' -delete 2>/dev/null || true
-	@# A test fixture with no reference anywhere in the tree, which therefore
-	@# reaches no screen. tests/shell/test_platform_manifest_gate.bats fails if it
-	@# gains a real consumer, so stripping it here cannot quietly break a caller.
-	@rm -f "$(1)/assets/images/orcaslicer test cube.PNG" 2>/dev/null || true
 	@# assets/sounds is ~600 KB of MOD tracker modules, playable only where
 	@# the tracker player is compiled in. AD5M has sound but deliberately no
 	@# tracker (its single core busy-waits and kills prints); CC1/K2 have
@@ -2657,8 +2654,8 @@ define release-clean-assets
 	@# payload. A platform whose panel is unbounded keeps every size class and the
 	@# source PNGs; one whose manifest names candidate boards ships their union.
 	@# The CJK bins go by the build's HELIX_MAX_FONT_TIER, asked of this Makefile
-	@# for that target so this file stays its only definition: a bin for a face
-	@# the build does not link is one CjkFontManager never loads.
+	@# for that target so this file stays its only definition, and by the panel's
+	@# breakpoint: a bin for a face no text there uses only takes space and memory.
 	$(if $(2),@tier="$$($(MAKE) -s --no-print-directory PLATFORM_TARGET=$(2) print-var-HELIX_MAX_FONT_TIER | tail -n1)" && \
 		$(PLATFORM_MANIFEST) prune-assets $(2) $(1) "$$tier")
 endef
@@ -2889,13 +2886,10 @@ define release-post-mips
 	@cp $(RELEASE_DIR)/helixscreen-mips.zip $(RELEASE_DIR)/helixscreen-ad5x.zip
 endef
 
-# Assemble helixscreen-<plat>.zip from
-# build/<plat>/ and the source tree. $(1) = platform key. The release-<plat>
-# targets below carry only their prerequisites.
-define release-package
-	@echo "$(CYAN)$(BOLD)Packaging $(REL_LABEL.$(1)) release v$(VERSION)...$(RESET)"
+# The compiled half of a package: everything release-package copies out of build/<plat>/bin.
+# Args: $(1) = platform key
+define release-stage-binaries
 	$(call release-assert-features,build/$(call release-build-dir,$(1))/bin)
-	@mkdir -p $(RELEASE_DIR)/helixscreen/bin
 	@cp build/$(call release-build-dir,$(1))/bin/helix-screen $(RELEASE_DIR)/helixscreen/bin/
 	@if [ -f build/$(call release-build-dir,$(1))/bin/helix-splash ]; then cp build/$(call release-build-dir,$(1))/bin/helix-splash $(RELEASE_DIR)/helixscreen/bin/; fi
 	@if [ -f build/$(call release-build-dir,$(1))/bin/helix-watchdog ]; then cp build/$(call release-build-dir,$(1))/bin/helix-watchdog $(RELEASE_DIR)/helixscreen/bin/; fi
@@ -2903,6 +2897,16 @@ define release-package
 	@if [ -f build/$(call release-build-dir,$(1))/bin/helix-verify ]; then cp build/$(call release-build-dir,$(1))/bin/helix-verify $(RELEASE_DIR)/helixscreen/bin/; fi
 	@if [ -f build/$(call release-build-dir,$(1))/bin/libhelix-bluetooth.so ]; then cp build/$(call release-build-dir,$(1))/bin/libhelix-bluetooth.so $(RELEASE_DIR)/helixscreen/bin/; fi
 	$(release-bin-extra-$(1))
+endef
+
+# Assemble helixscreen-<plat>.zip from
+# build/<plat>/ and the source tree. $(1) = platform key. The release-<plat>
+# targets below carry only their prerequisites. PACKAGE_FILES_ONLY leaves the
+# compiled half out (package-files-<plat>).
+define release-package
+	@echo "$(CYAN)$(BOLD)Packaging $(REL_LABEL.$(1)) release v$(VERSION)...$(RESET)"
+	@mkdir -p $(RELEASE_DIR)/helixscreen/bin
+	$(if $(PACKAGE_FILES_ONLY),,$(call release-stage-binaries,$(1)))
 	@cp scripts/helix-launcher.sh $(RELEASE_DIR)/helixscreen/bin/
 	@# The event script for the DHCP client the app starts on a Wi-Fi join (wifi_dhcp_client.cpp).
 	@cp scripts/helix-udhcpc.sh $(RELEASE_DIR)/helixscreen/bin/
@@ -2952,10 +2956,10 @@ define release-package
 	$(call release-clean-assets,$(RELEASE_DIR)/helixscreen,$(1))
 	@xattr -cr $(RELEASE_DIR)/helixscreen 2>/dev/null || true
 	$(call write-release-info,$(1))
-	@cd $(RELEASE_DIR)/helixscreen && zip -qr ../helixscreen-$(1).zip .
+	@cd $(RELEASE_DIR)/helixscreen && zip -9qr ../helixscreen-$(1).zip .
 	@rm -rf $(RELEASE_DIR)/helixscreen
 	@python3 scripts/third_party_notices.py check $(RELEASE_DIR)/helixscreen-$(1).zip
-	$(release-post-$(1))
+	$(if $(PACKAGE_FILES_ONLY),,$(release-post-$(1)))
 	@echo "$(GREEN)✓ Created $(RELEASE_DIR)/helixscreen-$(1).zip$(if $(REL_NOTE.$(1)), $(REL_NOTE.$(1)))$(RESET)"
 	@ls -lh $(RELEASE_DIR)/helixscreen-$(1).zip
 endef
@@ -3011,6 +3015,22 @@ release-x86: $(INSTALLER_BUNDLES) | build/x86/bin/helix-screen build/x86/bin/hel
 # and no splash or watchdog, which exist to own a framebuffer.
 release-x86-desktop: $(INSTALLER_BUNDLES) | build/x86-desktop/bin/helix-screen
 	$(call release-package,x86-desktop)
+
+# package-files-<plat>: the package without its compiled half, for the size gate
+# (scripts/package_size.py). It is release-package itself, so what the gate
+# measures is what ships. Each platform stages in a directory of its own, so all
+# of them can run at once. Needs gen-all-images' output in build/assets, as the
+# release does; no compile and no container.
+PACKAGE_FILES_DIR := build/package-size
+PACKAGE_PLATFORMS := $(patsubst REL_LABEL.%,%,$(filter REL_LABEL.%,$(.VARIABLES)))
+PACKAGE_FILES_GOALS := $(addprefix package-files-,$(PACKAGE_PLATFORMS))
+.PHONY: package-files $(PACKAGE_FILES_GOALS)
+package-files: $(PACKAGE_FILES_GOALS)
+$(PACKAGE_FILES_GOALS): PACKAGE_FILES_ONLY := 1
+$(PACKAGE_FILES_GOALS): RELEASE_DIR = $(PACKAGE_FILES_DIR)/$(@:package-files-%=%)
+$(PACKAGE_FILES_GOALS): package-files-%: $(INSTALLER_BUNDLES) translation-packs
+	@rm -rf $(RELEASE_DIR)
+	$(call release-package,$*)
 
 # Every goal that copies ui_xml/ to a device or into a package needs the
 # compact translation packs written first (translation-packs, mk/translations.mk).

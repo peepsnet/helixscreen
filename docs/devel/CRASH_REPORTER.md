@@ -93,7 +93,7 @@ A handler that runs on the faulting stack has no room when that stack is what ov
 
 A crash signal the handler never caught gets a minimal record from `helix-watchdog` (`recorded_by:watchdog`, no backtrace). So does a SIGKILL (the OOM killer, a stop timeout, a `kill -9`) unless the watchdog was asked to stop or the app left the update-restart marker: `name:SIGKILL`, `uptime`, and `kill_*` lines holding only numbers read unprivileged when the watchdog reaps the app (MemTotal/MemAvailable, memory PSI avg10, peak RSS from `wait4`, OOM-kill counter deltas from `/proc/vmstat` and the cgroup's `memory.events`). `kill_cause` names the OOM killer only when one of those counters moved; otherwise it is `unknown`. Which OOM killer (`src/diagnostics/crash_record.cpp#oom_scope`): the kernel report's constraint decides when it was read, `oom_kill_in_cgroup` for `CONSTRAINT_MEMCG` (or a "Memory cgroup out of memory" kill line) and `oom_kill_on_system` for any other; without it, the cgroup's `oom` (limit hit) counter. The cgroup's `oom_kill` cannot decide: a machine-wide OOM's kill of the app counts there too, so every install in a non-root cgroup (a systemd service) would read as a cgroup kill. After an OOM kill the watchdog also reads the kernel log (as `dmesg` does, so it needs root or `dmesg_restrict` off) for the report that ended by killing the app, and records `kill_oom_invoker` (the task whose allocation invoked the OOM killer), `kill_oom_function` (a kworker's work function, else the first call-trace frame past the allocator), `kill_oom_order`, `kill_oom_constraint` (the `oom-kill:` line's `CONSTRAINT_*`), `kill_oom_memcg` (its `oom_memcg`, the cgroup whose limit was hit) and `kill_oom_memcg_limit_kb` (the report's `memory: usage ..., limit N kB` line), with `kill_cgroup_mem_peak_kb` (the app's own cgroup's `memory.peak`, read at the reaping wherever the app runs in a non-root cgroup on Linux 5.19 or later), cut to a plain charset so a task name cannot forge a record line (`src/diagnostics/crash_record.cpp#feed`). It also keeps that whole report as `kill_oom_report:` lines (printable ASCII, at most `kOomReportMaxLines` (400) lines plus the closing ones), so the Mem-Info, free lists and task table outlive a reboot that empties the kernel log; the debug bundle moves them out of `crash_txt` into `kill_oom_report` (prestonbrown/helixscreen#2314). Two more readings separate a full machine from free memory the failed allocation could not use: MemFree, CmaTotal, CmaFree, Shmem and AnonPages from the same `/proc/meminfo` read (`kill_mem_free_kb`, `kill_mem_cma_total_kb`, `kill_mem_cma_free_kb`, `kill_mem_shmem_kb`, `kill_mem_anon_kb`; MemAvailable counts free CMA, which an unmovable kernel allocation cannot use), and the app's GPU memory, which RSS leaves out. A dead process's fdinfo is gone, so the watchdog waits on the child through a pidfd and reads its `/dev/dri` fds' `/proc/<pid>/fdinfo` every `kGpuSampleIntervalMs` (5 s): `kill_gpu_drivers` (each `drm-driver`, or the node name where the kernel prints no DRM fdinfo stats), `kill_gpu_mem_kb` (the last sample, summed `drm-resident-*`, else `drm-total-*`, else `drm-memory-*`, once per `drm-client-id`) and `kill_gpu_mem_peak_kb` (`src/diagnostics/crash_record.cpp#read_gpu_memory`). A kernel before 5.3 has no pidfd, and its watchdog takes no samples; nor does one whose app has opened no `/dev/dri` node after a minute. A stop request is checked before every wait and after every sample (`src/diagnostics/crash_record.cpp#wait_for_child`). Every record the watchdog or the app writes carries `boot_id:` (`/proc/sys/kernel/random/boot_id`), so a bundle can tell a crash in this boot from one before a reboot. A record too large for the filesystem (ENOSPC, a file size limit) is written again without its `kill_oom_report:` lines (`src/diagnostics/crash_record.cpp#write_record_if_absent`). `read_crash_file()` reads `kill_cause`, the invoker, function and order, and every `kill_*` number and the GPU drivers into the report JSON (`CrashReporter::report_to_json`), and the worker files the kill as one (§ GitHub Issue Format). An app started without the watchdog (PAXX's own U1 package) gets no such record.
 
-The OOM killer's kills come in bursts: the first victim rarely frees what the failing allocation needs (on a kernel without compaction, an order-3 request can fail with tens of MB free in smaller blocks). A relaunch inside the burst is the next victim, so after a kill by the machine's OOM killer the watchdog shows the recovery dialog as for any crash, then holds the relaunch until `/proc/vmstat`'s `oom_kill` has not moved for `kOomFirstQuietSec` (30 s) while the app's kill is the only one, or `kOomQuietSec` (45 s) from the latest kill once another follows, at most `kOomSettleMaxSec` (180 s) after the death, logging each further kill and why it went on (`include/watchdog_restart_policy.h#observe`). The time the dialog was up counts toward the wait, and the splash is shown for the rest on boards that have one (`src/helix_watchdog.cpp#settle_before_relaunch`). A kill bounded by a memory cgroup's limit (`oom_scope` is `Cgroup`) has no episode to wait out: the rest of the machine has memory (`src/diagnostics/crash_record.cpp#killed_by_system_oom`). An OOM kill counts as the app's only when the kernel log, if readable, names its pid (`kill_oom_victim_logged`); an OOM kill of another process during the run leaves `kill_cause:unknown`.
+The OOM killer's kills come in bursts: the first victim rarely frees what the failing allocation needs (on a kernel without compaction, an order-3 request can fail with tens of MB free in smaller blocks). A relaunch inside the burst is the next victim, so after a kill by the machine's OOM killer the watchdog shows the recovery dialog as for any crash, then holds the relaunch until `/proc/vmstat`'s `oom_kill` has not moved for `kOomFirstQuietSec` (30 s) while the app's kill is the only one, or `kOomQuietSec` (45 s) from the latest kill once another follows, at most `kOomSettleMaxSec` (180 s) after the death, logging each further kill and why it went on (`include/watchdog_restart_policy.h#observe`). The time the dialog was up counts toward the wait, and the splash is shown for the rest on boards that have one (`src/helix_watchdog.cpp#settle_before_relaunch`). After either kind of OOM kill, the recovery dialog (`src/helix_watchdog.cpp#create_crash_dialog`) and the crash report dialog after the relaunch (`src/ui/notify/ui_crash_report_modal.cpp#show_modal`) say in words whether the machine ran out of memory or a memory cgroup's limit was reached, in place of the signal line. A kill bounded by a memory cgroup's limit (`oom_scope` is `Cgroup`) has no episode to wait out: the rest of the machine has memory (`src/diagnostics/crash_record.cpp#killed_by_system_oom`). An OOM kill counts as the app's only when the kernel log, if readable, names its pid (`kill_oom_victim_logged`); an OOM kill of another process during the run leaves `kill_cause:unknown`.
 
 ---
 
@@ -234,6 +234,58 @@ Field naming follows the **worker's expectations** (not the C++ struct names). K
 | GET | `/v1/debug-bundle/:code` | `X-Admin-Key` | Retrieve a bundle |
 | PUT | `/v1/debug-bundle/:code` | `X-Admin-Key` | Replace a stored bundle by its scrubbed copy; needs the `X-Bundle-Etag` that GET returned; `X-Bundle-Scrub: pending` marks the body as unscrubbed |
 
+### Asking for a Bundle from the Console
+
+`HELIX_DEBUG_BUNDLE`, typed in the Mainsail or Fluidd console, makes the running app send a
+bundle and print the share code there. Nothing has to be installed, and it works while the UI
+thread is stuck (`include/bundle_console_command.h`).
+
+- **What it matches**: one live `notify_gcode_response` line, whole and exact: Klipper's
+  `// Unknown command:"HELIX_DEBUG_BUNDLE"` (Creality's K1 wording too), the line of the optional
+  `HELIX_DEBUG_BUNDLE` helper macro, or `// ECHO HELIX_DEBUG_BUNDLE=1`. Klipper upper-cases what
+  was typed.
+- **Only when typed**: Klipper answers a line of a print file the same way, so the worker then reads
+  `server.gcode_store`, which lists what clients sent and never what a file ran
+  (`src/application/bundle_console_command.cpp#was_typed`). No matching command before the answer:
+  nothing is sent.
+- **Klipper shut down or in error**: it answers every command it does not know with its own state
+  message, so the name never arrives. `ECHO` still works there, hence `ECHO HELIX_DEBUG_BUNDLE=1`.
+  With the Klipper process gone, Moonraker runs no command at all.
+- **How it answers**: `RESPOND` when the printer has `[respond]`, else `ECHO HELIXSCREEN="..."`,
+  which every Klipper has.
+- **Threads**: the line arrives on the WebSocket thread and the work runs on an `HttpExecutor`
+  worker. The UI thread gets 2 seconds to hand over its part; after that the `printer` and
+  `ui_perf` sections read `{"unavailable": "screen frozen for N s"}`
+  (`src/diagnostics/debug_bundle_collector.cpp#upload_from_worker`). A UI thread stuck inside a log
+  write, or holding a lock the WebSocket thread needs, blocks this way in as well.
+- **Limits**: one send at a time and 3 minutes between two, shared with the app's own
+  dialog and Web Setup's **Send bundle**
+  (`include/system/bundle_send_limiter.h`). The upload gate and the redaction are the same as for
+  **Upload Debug Bundle**. Every HelixScreen connected to the printer answers.
+
+### After a Freeze
+
+A freeze sends nothing. The monitor thread saves `<config dir>/freeze_report.txt` ([LOGGING.md](LOGGING.md) has
+its contents) and an empty `freeze_report.unasked` beside it. The next start asks once, "Your screen
+froze. Send a debug bundle to help find out why?", with **Send** and **Not now**, and removes
+`freeze_report.unasked` before it does (`src/ui/debug/ui_freeze_question.cpp`). It waits for
+Klipper to be ready, no print, and no dialog, overlay, setup wizard or lock screen. A build that may
+not upload does not ask.
+
+### From the Command Line
+
+`helix-screen --send-debug-bundle` is for an app that does not start. It runs before the instance
+lock, config, display and LVGL, so it works beside a live, frozen or dead instance and writes nothing
+(`src/application/send_bundle_cmd.cpp`). It prints the settings file and Moonraker address it uses,
+then the share code or why there is none, and exits 0 or 1. The app's log comes from its log file,
+syslog or the journal; `printer` and `ui_perf` say they are unavailable, and `device_id` is missing.
+Over SSH the launcher's environment is not there: where the config folder is not `config/` beside
+the program, set `HELIX_CONFIG_DIR`; where `HELIX_DIAGNOSTIC_UPLOADS` is set in `helixscreen.env`,
+set that too. The 3-minute wait is per process and does not reach it.
+
+Try the first two on the mock: `helix-screen ctl demo ui-hang` blocks the UI thread, with
+`HELIX_BUNDLE_WORKER_URL` pointed at a listener of your own and `HELIX_DIAGNOSTIC_UPLOADS=1`.
+
 ### Credentials in Debug Bundles
 
 The app redacts credentials before it uploads, but installed versions keep the rules they shipped
@@ -249,6 +301,9 @@ only an unmistakable `password: x1y2z3`.
 - `server/crash-worker/scripts/scrub-stored.ts --pending` scrubs the marked ones from a
   workstation, and given a file of share codes, any stored bundle. Its header has the commands.
   A marked bundle that is not JSON cannot be scrubbed: it is reported as failed and stays marked.
+- What a public issue loses on top (network and host names, logins, addresses, tokens) is one list for
+  both sides, `server/crash-worker/src/public-scrub-rules.json`. After an edit run `make regen-scrub-rules`
+  and add a row to `server/crash-worker/src/__tests__/public-scrub-cases.json`, which both suites read.
 - A new credential key goes into the app's rules, `bundle-scrub.ts` and the checks in
   `scrub-stored.ts`.
 

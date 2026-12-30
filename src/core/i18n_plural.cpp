@@ -24,7 +24,7 @@ PluralCategory plural_category(std::string_view lang, uint64_t n) {
     if (code == "ja" || code == "zh" || code == "ko") {
         return PluralCategory::Other;
     }
-    if (code == "ru") {
+    if (code == "ru" || code == "uk") {
         const uint64_t mod10 = n % 10;
         const uint64_t mod100 = n % 100;
         if (mod10 == 1 && mod100 != 11) {
@@ -59,7 +59,7 @@ PluralCategory plural_category(std::string_view lang, uint64_t n) {
         }
         return is_exact_million(n) ? PluralCategory::Many : PluralCategory::Other;
     }
-    // en, de, nl, tr, and the fallback for a language with no rule here.
+    // en, de, nl, sv, tr, and the fallback for a language with no rule here.
     return n == 1 ? PluralCategory::One : PluralCategory::Other;
 }
 

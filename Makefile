@@ -422,7 +422,7 @@ ifeq ($(ENABLE_OPENGLES),yes)
   endif
 endif
 # Exclude XML and expat sources from LVGL — those are now in lib/helix-xml
-LVGL_SRCS := $(filter-out $(wildcard $(LVGL_DIR)/src/xml/*.c $(LVGL_DIR)/src/xml/parsers/*.c $(LVGL_DIR)/src/libs/expat/*.c),$(shell find $(LVGL_DIR)/src -name "*.c" 2>/dev/null))
+LVGL_SRCS := $(filter-out $(wildcard $(LVGL_DIR)/src/xml/*.c $(LVGL_DIR)/src/xml/parsers/*.c $(LVGL_DIR)/src/libs/expat/*.c),$(sort $(shell find $(LVGL_DIR)/src -name "*.c" 2>/dev/null)))
 LVGL_OBJS := $(patsubst $(LVGL_DIR)/%.c,$(OBJ_DIR)/lvgl/%.o,$(LVGL_SRCS))
 
 # When OpenGL ES is enabled, the shader asset file uses C++11 raw string literals
@@ -479,7 +479,7 @@ LIBYUV_OBJS := $(patsubst $(LIBYUV_DIR)/%.cc,$(OBJ_DIR)/libyuv/%.o,$(LIBYUV_SRCS
 LIBYUV_COMPILE = $(CXX) $(SUBMODULE_CXXFLAGS) -DLIBYUV_DISABLE_ASM $(1) $(LIBYUV_INC)
 
 # ThorVG sources (.cpp files for SVG support)
-THORVG_SRCS := $(shell find $(LVGL_DIR)/src/libs/thorvg -name "*.cpp" 2>/dev/null)
+THORVG_SRCS := $(sort $(shell find $(LVGL_DIR)/src/libs/thorvg -name "*.cpp" 2>/dev/null))
 THORVG_OBJS := $(patsubst $(LVGL_DIR)/%.cpp,$(OBJ_DIR)/lvgl/%.o,$(THORVG_SRCS))
 
 # cpp-terminal (modern TUI library)
@@ -1772,6 +1772,9 @@ install: translation-packs
 	@if [ -d assets/images ]; then cp -a assets/images "$(DESTDIR)/opt/helixscreen/assets/"; fi
 	@if [ -d assets/sounds ]; then cp -a assets/sounds "$(DESTDIR)/opt/helixscreen/assets/"; fi
 	@if [ -d assets/config ]; then cp -a assets/config "$(DESTDIR)/opt/helixscreen/assets/"; fi
+	@# the shipped toolpaths of the skew ring and the test cube
+	@if [ -d assets/skew_ring ]; then cp -a assets/skew_ring "$(DESTDIR)/opt/helixscreen/assets/"; fi
+	@if [ -d assets/test_cube ]; then cp -a assets/test_cube "$(DESTDIR)/opt/helixscreen/assets/"; fi
 	@# filaments.json: unified filament catalog, loaded on demand by FilamentCatalog
 	@if [ -f assets/filaments.json ]; then cp -a assets/filaments.json "$(DESTDIR)/opt/helixscreen/assets/"; fi
 	@echo "  → assets/"

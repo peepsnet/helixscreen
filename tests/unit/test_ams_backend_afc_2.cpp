@@ -13,7 +13,6 @@
 #include "../fake_moonraker_client.h"
 #include "../lvgl_test_fixture.h"
 #include "../test_helpers/afc_test_fixtures.h"
-#include "../test_helpers/filament_accounting_cases.h"
 #include "../test_helpers/print_state_test_drivers.h"
 #include "afc_config_manager.h"
 #include "ams_backend_afc.h"
@@ -25,12 +24,10 @@
 #include "app_globals.h"
 #include "config.h"
 #include "core/update_queue.h"
-#include "error_event.h"
 #include "filament_insert_watcher.h"
 #include "filament_op_execute.h"
 #include "filament_op_router.h"
 #include "filament_slot_override_store.h"
-#include "lane_source_store.h"
 #include "lane_translation.h"
 #include "lvgl_ui_test_fixture.h"
 #include "moonraker_api.h"
@@ -42,13 +39,10 @@
 #include "test_helpers/afc_test_access.h"
 #include "test_helpers/backend_harness.h"
 #include "test_helpers/backend_user_edit.h"
-#include "test_helpers/config_dir_guard.h"
-#include "test_helpers/log_capture.h"
 #include "test_helpers/print_start_controller_test_access.h"
 #include "test_helpers/registered_backend.h"
 #include "test_helpers/seeded_override.h"
 #include "test_helpers/update_queue_test_access.h"
-#include "tools_used_cache.h"
 
 #include <algorithm>
 #include <chrono>
@@ -185,18 +179,6 @@ TEST_CASE("AFC toolhead calibration action follows printer.gcode.help",
 }
 
 // AFC has one reset command; recover() and reset() differ only in the UI's text.
-TEST_CASE("AFC recover and reset both send AFC_RESET", "[ams][afc][recovery][phase4]") {
-    AmsBackendAfcTestHelper helper;
-    helper.initialize_test_lanes_with_slots(4);
-    helper.set_running(true);
-    for (const bool recover : {true, false}) {
-        CAPTURE(recover);
-        helper.clear_captured_gcodes();
-        CHECK((recover ? helper.recover() : helper.reset()).success());
-        CHECK(helper.has_gcode("AFC_RESET"));
-    }
-}
-
 TEST_CASE("Z-Mod's lane-picking shim offers no remap and sends no SET_MAP",
           "[ams][afc][tool_mapping]") {
     AmsBackendAfcTestHelper helper;
@@ -254,18 +236,31 @@ TEST_CASE("AFC attributes recovery only to a lane it is working or has faulted",
     CHECK_FALSE(helper.can_recover_lane_position(0));
 }
 
-// AFC_RESET leaves printer.AFC.message in place, so clearing sends both
-// commands, from IDLE too. Neither is per lane.
-TEST_CASE("AFC clear_fault sends RESET_FAILURE and AFC_CLEAR_MESSAGE", "[ams][afc][recovery]") {
+// Recover and reset both send AFC_RESET. AFC_RESET leaves printer.AFC.message in
+// place, so clearing a fault sends both RESET_FAILURE and AFC_CLEAR_MESSAGE, from
+// IDLE too; neither is per lane. Dismissing an error clears the fault, so lane
+// ejects still queued behind it are dropped, never run.
+TEST_CASE("AFC recovery sends AFC's commands, and a fault clear drops queued ejects",
+          "[ams][afc][recovery][phase4]") {
     AmsBackendAfcTestHelper helper;
     helper.initialize_test_lanes_with_slots(4);
     helper.set_running(true);
+    helper.test_queue_pending_eject("lane2");
+    helper.test_queue_pending_eject("lane3");
+    REQUIRE(helper.test_pending_eject_count() == 2);
     for (const int slot : {0, -1}) {
         CAPTURE(slot);
         helper.clear_captured_gcodes();
         CHECK(helper.clear_fault(slot).success());
         CHECK(helper.has_gcode("RESET_FAILURE"));
         CHECK(helper.has_gcode("AFC_CLEAR_MESSAGE"));
+        CHECK(helper.test_pending_eject_count() == 0);
+    }
+    for (const bool recover : {true, false}) {
+        CAPTURE(recover);
+        helper.clear_captured_gcodes();
+        CHECK((recover ? helper.recover() : helper.reset()).success());
+        CHECK(helper.has_gcode("AFC_RESET"));
     }
 }
 
@@ -417,12 +412,18 @@ void feed_turtle_beside_openams(AmsBackendAfcTestHelper& helper,
 
 } // namespace
 
-TEST_CASE("AFC's runout sentence on a unit without prep switches lights the load sensor",
+TEST_CASE("AFC draws a prep sensor only on a unit with prep switches, and a runout on one "
+          "without lights the load sensor",
           "[ams][afc][fault][sensor][prep]") {
     // AFC_lane.py raises "Runout triggered for lane <name>" from handle_prep_runout, and from
     // handle_load_runout on a unit whose lanes have no prep switch.
     AmsBackendAfcTestHelper helper;
     feed_turtle_beside_openams(helper);
+    CHECK(helper.slot_has_prep_sensor(0));
+    CHECK(helper.slot_has_prep_sensor(1));
+    CHECK_FALSE(helper.slot_has_prep_sensor(2));
+    CHECK_FALSE(helper.slot_has_prep_sensor(3));
+    CHECK_FALSE(helper.slot_has_prep_sensor(4));
 
     const auto runout = [&](const std::string& lane) {
         helper.feed_afc_stepper(lane, {{"status", "Error"}});
@@ -447,31 +448,81 @@ TEST_CASE("AFC's runout sentence on a unit without prep switches lights the load
     }
 }
 
-TEST_CASE("AFC draws a prep sensor only on lanes of a unit with prep switches",
-          "[ams][afc][sensor][prep]") {
-    AmsBackendAfcTestHelper helper;
-    feed_turtle_beside_openams(helper);
-    CHECK(helper.slot_has_prep_sensor(0));
-    CHECK(helper.slot_has_prep_sensor(1));
-    CHECK_FALSE(helper.slot_has_prep_sensor(2));
-    CHECK_FALSE(helper.slot_has_prep_sensor(3));
-    CHECK_FALSE(helper.slot_has_prep_sensor(4));
-}
-
 TEST_CASE_METHOD(LVGLUITestFixture,
                  "AFC opens the editor on a spool inserted in a lane without a prep switch",
-                 "[ams][afc][insert_watcher][prep]") {
+                 "[ams][afc][insert_watcher][prep][busy]") {
     helix::ui::reset_insert_offers_for_test();
     AmsBackendAfcTestHelper helper;
     feed_turtle_beside_openams(helper);
     FilamentInsertWatcher watcher(nullptr);
     FilamentInsertContext ctx;
     ctx.setting_enabled = true;
-
-    helper.feed_afc_stepper("lane3", {{"status", "None"}, {"load", false}});
+    const auto lane3 = [&](bool in) {
+        helper.feed_afc_stepper("lane3", {{"status", in ? "Loaded" : "None"}, {"load", in}});
+    };
+    lane3(false);
     REQUIRE(watcher.judge_lanes(helper, ctx) == -1);
-    helper.feed_afc_stepper("lane3", {{"status", "Loaded"}, {"load", true}});
-    CHECK(watcher.judge_lanes(helper, ctx) == 3);
+    lane3(true);
+
+    SECTION("an idle machine opens it") {
+        CHECK(watcher.judge_lanes(helper, ctx) == 3);
+    }
+    SECTION("an unload in progress holds it until the unload ends") {
+        // A hand-fed insert at the printer's own sensor is held the same way.
+        const bool by_hand = GENERATE(false, true);
+        CAPTURE(by_hand);
+        ctx.is_present = false;
+        REQUIRE_FALSE(watcher.judge_sensor(ctx));
+        ctx.is_present = true;
+        const auto judge = [&](const FilamentInsertContext& c) {
+            return by_hand ? (watcher.judge_sensor(c) ? 3 : -1) : watcher.judge_lanes(helper, c);
+        };
+        FilamentInsertContext busy = ctx;
+        busy.operation_busy = busy.unload_busy = true;
+        CHECK(judge(busy) == -1);
+        CHECK(watcher.has_held_insert());
+        CHECK(judge(ctx) == 3);
+        CHECK_FALSE(watcher.has_held_insert());
+    }
+    SECTION("a removal during the unload drops the held insert") {
+        FilamentInsertContext busy = ctx;
+        busy.operation_busy = busy.unload_busy = true;
+        CHECK(watcher.judge_lanes(helper, busy) == -1);
+        lane3(false);
+        CHECK(watcher.judge_lanes(helper, busy) == -1);
+        CHECK_FALSE(watcher.has_held_insert());
+    }
+}
+
+TEST_CASE("an insert edge is held only for an unload or an editor open on another holder",
+          "[ams][insert_watcher][busy]") {
+    struct Row {
+        const char* what;
+        bool busy, unload, editor, print, same, held;
+    };
+    // clang-format off
+    const Row rows[] = {
+        {"an unload holds it",                  true,  true,  false, false, false, true},
+        {"a load or gate check drops it",       true,  false, false, false, false, false},
+        {"an editor open elsewhere holds it",   false, false, true,  false, false, true},
+        {"an editor open on its lane drops it", false, false, true,  false, true,  false},
+        {"a print drops it despite either",     true,  true,  true,  true,  false, false},
+        {"nothing blocking: not held, opens",   false, false, false, false, false, false},
+    };
+    // clang-format on
+    for (const Row& r : rows) {
+        INFO(r.what);
+        FilamentInsertContext c;
+        c.setting_enabled = true;
+        c.was_present = false;
+        c.is_present = true;
+        c.operation_busy = r.busy;
+        c.unload_busy = r.unload;
+        c.editor_open = r.editor;
+        c.editor_on_holder = r.same;
+        c.print_active = r.print;
+        CHECK(insert_held(c) == r.held);
+    }
 }
 
 TEST_CASE("AFC clearing a fault drops the lane's stale Error marking",
@@ -641,23 +692,6 @@ TEST_CASE("AFC message drain is armed, counted and expires", "[ams][afc][recover
     }
     CHECK(helper.gcode_count("AFC_CLEAR_MESSAGE") ==
           AmsBackendAfcTestHelper::kMessageDrainMaxClears);
-}
-
-TEST_CASE("AFC clear_fault discards queued lane ejects", "[ams][afc][recovery]") {
-    // cancel() flushes pending_eject_lanes_ before its IDLE check. clear_fault()
-    // replaced cancel() at the error-modal dismiss site, so it must flush too —
-    // otherwise dismissing an error leaves a LANE_UNLOAD chain queued to run.
-    AmsBackendAfcTestHelper helper;
-    helper.initialize_test_lanes_with_slots(4);
-    helper.set_running(true);
-
-    helper.test_queue_pending_eject("lane2");
-    helper.test_queue_pending_eject("lane3");
-    REQUIRE(helper.test_pending_eject_count() == 2);
-
-    helper.clear_fault(0);
-
-    REQUIRE(helper.test_pending_eject_count() == 0);
 }
 
 TEST_CASE("AFC tip method takes a hub's cut from its own status", "[ams][afc][hub][tip_method]") {

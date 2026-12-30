@@ -20,6 +20,8 @@ using settings::Scope;
 static constexpr settings::PersistedSetting kSafetySettings[] = {
     {"settings_estop_confirm", "/safety/estop_require_confirmation", Scope::Global, true, 1, 0, 1,
      "estop_confirm"},
+    {"settings_estop_always", "/safety/estop_always_visible", Scope::Global, true, 0, 0, 1,
+     "estop_always"},
     {"settings_cancel_escalation_enabled", "/safety/cancel_escalation_enabled", Scope::Global, true,
      0, 0, 1, "cancel_escalation_enabled"},
     {"settings_macro_confirm", "/safety/macro_require_confirmation", Scope::Global, true, 1, 0, 1,
@@ -34,6 +36,8 @@ static constexpr settings::PersistedSetting kSafetySettings[] = {
      "power_confirm"},
     {"settings_power_target", "/safety/power_target", Scope::Global, false, 0, 0, 2,
      "power_target"},
+    {"settings_test_print_confirm", "/safety/test_print_require_confirmation", Scope::Global, true,
+     1, 0, 1, "test_print_confirm"},
 };
 
 SafetySettingsManager& SafetySettingsManager::instance() {

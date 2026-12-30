@@ -19,6 +19,7 @@
 2   ui_xml/calibration_routine_overlay.xml
 1   ui_xml/calibration_run_overlay.xml
 2   ui_xml/calibration_tool_offset_panel.xml
+1   ui_xml/calibration_zoffset_panel.xml
 1   ui_xml/chamber_dryer_modal.xml
 4   ui_xml/cold_pull_overlay.xml
 1   ui_xml/wizard_calibration.xml
@@ -51,6 +52,9 @@
 1   ui_xml/pa_nonlinear_overlay.xml
 # Print the ring; everything after it asks first or only takes readings.
 1   ui_xml/skew_ring_overlay.xml
+# Print the cube; the lane list and the presets only choose.
+1   ui_xml/test_cube_overlay.xml
+1   ui_xml/max_flow_test_overlay.xml
 # Start only: the back-off controls act during the coach's own print.
 1   ui_xml/first_layer_coach_overlay.xml
 1   ui_xml/pa_tuning_overlay.xml
@@ -100,6 +104,7 @@
 # moves the editor to another lane. Nothing they save heats or moves the printer.
 -   ui_xml/ams_edit_filament_panel.xml
 -   ui_xml/components/ams_edit_lane_chip.xml
+-   ui_xml/components/ams_edit_color_host.xml
 -   ui_xml/components/ams_edit_multi_color.xml
 -   ui_xml/components/ams_edit_pick_row.xml
 -   ui_xml/ams_context_menu.xml
@@ -128,6 +133,7 @@
 -   ui_xml/ams_unit_tile.xml
 -   ui_xml/barcode_scanner_settings.xml
 # A nozzle size moves nothing; the change plan refuses it while a job runs.
+-   ui_xml/preflight_check_overlay.xml
 -   ui_xml/toolhead_flow_row.xml
 -   ui_xml/toolhead_size_row.xml
 # A head's card: its rows above, and a max flow cap kept in the settings.
@@ -150,7 +156,6 @@
 -   ui_xml/components/calibration_run_prereq_row.xml
 -   ui_xml/calibration_hub_tile.xml
 -   ui_xml/calibration_pid_panel.xml
--   ui_xml/calibration_zoffset_panel.xml
 -   ui_xml/wizard_frame_footer.xml
 -   ui_xml/wizard_frame_header.xml
 -   ui_xml/chamber_air_target_row.xml
@@ -226,7 +231,9 @@
 -   ui_xml/components/icon_picker_cell.xml
 -   ui_xml/components/ipp_print_modal.xml
 -   ui_xml/components/job_queue_row.xml
+-   ui_xml/components/language_row.xml
 -   ui_xml/components/lock_screen.xml
+-   ui_xml/components/machine_limit_section.xml
 -   ui_xml/components/material_temps_row.xml
 -   ui_xml/components/motion_jog_arrows.xml
 -   ui_xml/components/motion_jog_arrows_home.xml
@@ -247,6 +254,7 @@
 -   ui_xml/components/panel_widget_clog_detection.xml
 -   ui_xml/components/panel_widget_control_buttons.xml
 -   ui_xml/components/panel_widget_dryer.xml
+-   ui_xml/components/panel_widget_estop.xml
 -   ui_xml/components/panel_widget_exclude_map.xml
 -   ui_xml/components/panel_widget_fan.xml
 -   ui_xml/components/panel_widget_fan_stack.xml
@@ -284,6 +292,7 @@
 -   ui_xml/components/pin_entry_modal.xml
 -   ui_xml/components/plugin_menu_column_row.xml
 -   ui_xml/components/plugin_menu_row.xml
+-   ui_xml/components/preflight_check_body.xml
 -   ui_xml/components/preflight_check_modal.xml
 -   ui_xml/components/preview_icon_button.xml
 -   ui_xml/components/preview_stack.xml
@@ -298,6 +307,8 @@
 -   ui_xml/components/printer_switch_row.xml
 -   ui_xml/components/printer_type_row.xml
 -   ui_xml/components/progress_bar_estimate.xml
+-   ui_xml/components/retraction_slider_section.xml
+-   ui_xml/components/shaper_result_card.xml
 -   ui_xml/components/spaghetti_detection_modal.xml
 -   ui_xml/components/speed_flow_part.xml
 -   ui_xml/components/spool_tag_lane_choice.xml
@@ -316,6 +327,7 @@
 -   ui_xml/components/unclaimed_toolhead_modal.xml
 -   ui_xml/components/tune_pa_controls.xml
 -   ui_xml/components/tune_pa_line.xml
+-   ui_xml/components/test_print_flow_row.xml
 -   ui_xml/components/tune_rate_tile.xml
 -   ui_xml/components/tune_step_button.xml
 -   ui_xml/components/tune_z_offset.xml
@@ -329,6 +341,7 @@
 -   ui_xml/components/widget_catalog_row.xml
 -   ui_xml/components/zone_row.xml
 -   ui_xml/components/zone_tab.xml
+-   ui_xml/components/flow_test_patch.xml
 -   ui_xml/console_panel.xml
 -   ui_xml/console_settings_overlay.xml
 -   ui_xml/crash_report_modal.xml
@@ -443,7 +456,7 @@
 -   ui_xml/restart_prompt_dialog.xml
 -   ui_xml/retraction_settings_overlay.xml
 -   ui_xml/runout_guidance_modal.xml
--   ui_xml/runout_other_head_modal.xml
+-   ui_xml/runout_other_head_overlay.xml
 -   ui_xml/security_settings_overlay.xml
 -   ui_xml/sensor_row.xml
 -   ui_xml/sensors_overlay.xml
@@ -454,7 +467,6 @@
 -   ui_xml/setting_form_macro_field.xml
 -   ui_xml/setting_macro_card.xml
 -   ui_xml/setting_row.xml
--   ui_xml/setting_section_header.xml
 -   ui_xml/setting_slider_row.xml
 -   ui_xml/setting_state_row.xml
 -   ui_xml/setting_text_row.xml
@@ -525,7 +537,6 @@
 -   ui_xml/wizard_filament_row.xml
 -   ui_xml/wizard_filament_sensor_select.xml
 -   ui_xml/wizard_heater_select.xml
--   ui_xml/wizard_language_chooser.xml
 -   ui_xml/wizard_led_select.xml
 -   ui_xml/wizard_preferences.xml
 -   ui_xml/wizard_printer_identify.xml

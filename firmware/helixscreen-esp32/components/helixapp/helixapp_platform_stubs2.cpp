@@ -262,10 +262,6 @@ SpoolmanPanel& get_global_spoolman_panel() {
 // src/ui/filament/ui_spoolman_list_view.cpp
 namespace helix::ui {
 SpoolmanListView::~SpoolmanListView() = default;
-// ContainerDeleteNet override (declared out-of-line in the header): without a
-// definition here the class's vtable never emits on this target and the
-// firmware link fails with an undefined _ZTV reference.
-void SpoolmanListView::on_netted_container_destroyed() {}
 
 // src/ui/filament/ui_spoolman_context_menu.cpp
 SpoolmanContextMenu::SpoolmanContextMenu() = default;
@@ -338,6 +334,15 @@ bool SpoolmanSlotSaver::is_filament_complete(const SlotInfo&) {
 // missing-field check instead of continuing into save().
 MissingFilamentFields SpoolmanSlotSaver::missing_filament_fields(const SlotInfo&) {
     return MissingFilamentFields{true, true, true};
+}
+// No Spoolman spool list exists here, so no existing spool is ever offered.
+NewFilament SpoolmanSlotSaver::new_filament_for(const SlotInfo&, const SlotInfo&) {
+    return NewFilament{};
+}
+const SpoolInfo* SpoolmanSlotSaver::find_unheld_spool(const std::vector<SpoolInfo>&,
+                                                      const std::set<int>&, const std::string&,
+                                                      const NewFilament&, int) {
+    return nullptr;
 }
 void SpoolmanSlotSaver::build_spool_patches(const SpoolInfo&, const SpoolInfo&, nlohmann::json&,
                                             nlohmann::json&) {}
@@ -745,7 +750,7 @@ void TelemetryManager::notify_print_cancel_requested() {}
 void TelemetryManager::notify_filament_op_cancel_requested() {}
 
 // The lock-free crash/telemetry context globals normally defined in
-// telemetry_manager.cpp — subject pipeline and panels write them
+// telemetry_manager_context.cpp — subject pipeline and panels write them
 // unconditionally.
 namespace helix {
 namespace telemetry_context {
@@ -789,9 +794,11 @@ void UpdateChecker::on_channel_changed() {}
 // No Moonraker update_manager stanza names this firmware, so there is nothing to sync.
 void UpdateChecker::sync_moonraker_channel() {}
 // The notification history panel's "show update" action. Nothing posts an
-// update notification in this slice, so the action is never dispatched.
+// update notification in this slice, so the action is never dispatched. The
+// resume prompt closes the notification, which is never up here.
 namespace helix::ui {
 void show_update_notification() {}
+void hide_update_notification() {}
 } // namespace helix::ui
 void UpdateChecker::report_download_status(DownloadStatus, int, const std::string&,
                                            const std::string&) {}

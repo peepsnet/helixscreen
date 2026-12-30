@@ -11,6 +11,7 @@
 #include "ui_spinner.h"
 #include "ui_toast_manager.h"
 
+#include "action_prompt_modal.h"
 #include "app_globals.h"
 #include "core/http_executor.h"
 #include "core/subject.h"
@@ -550,24 +551,10 @@ nlohmann::json RemoteControlServer::handle_reset(const nlohmann::json& /*params*
         // itself dispatched through UpdateQueue). empty() only counts
         // non-exiting entries, so it flips to true as soon as every modal has
         // been marked -- no need to wait out the exit animation here.
-        int modals_cleared = 0;
-        constexpr int kMaxModalDepth = 16; // matching MAX_DEPTH's reasoning below
-        while (!ModalStack::instance().empty() && modals_cleared < kMaxModalDepth) {
-            lv_obj_t* top = Modal::get_top();
-            if (!top) {
-                break;
-            }
-            // External, not Programmatic: the reset is not the dialog's caller,
-            // so a caller holding state the buttons resolve (the print-gate
-            // guard) still learns about the close through on_dismiss.
-            Modal::hide(top, ModalCloseReason::External);
-            modals_cleared++;
-        }
-        if (modals_cleared == kMaxModalDepth && !ModalStack::instance().empty()) {
-            spdlog::warn("[RemoteControlServer] reset: modal stack still non-empty after "
-                         "{} dismissals -- hit the safety cap, something isn't draining",
-                         kMaxModalDepth);
-        }
+        const int modals_cleared = Modal::hide_all();
+
+        // A prompt in its panel form closes as its dialog does here: sending nothing.
+        helix::ui::get_action_prompt_overlay().end_externally();
 
         // Toasts: ToastManager::hide() dismisses every visible toast (also via
         // safe_delete_deferred_raw internally). There is no public exact count --
